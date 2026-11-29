@@ -20,3 +20,10 @@ message ProposeResponse {
   // Opaque result returned by the local engine after commit and Apply.
   bytes result = 1;
 }
+
+// LeaderHint is attached to Propose's Unavailable status when the local replica
+// is not the elected leader. Propose errors cannot carry a response body, so
+// the hint travels as a status detail that intermediate gRPC services preserve.
+message LeaderHint {
+  string leader_id = 1;
+}
