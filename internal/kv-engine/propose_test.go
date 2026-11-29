@@ -67,6 +67,30 @@ func (p callbackProposer) Propose(ctx context.Context, in *replv1.ProposeRequest
 	return &replv1.ProposeResponse{}, nil
 }
 
+func TestMutationPropagatesLeaderHint(t *testing.T) {
+	s := newServer(CreateMemoryStorage(), SystemTimeSource{})
+	hinted, err := status.New(codes.Unavailable, "local repl is not the Raft leader").WithDetails(
+		&replv1.LeaderHint{LeaderId: "node-2"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.proposer = callbackProposer{propose: func(context.Context, []byte) error {
+		return hinted.Err()
+	}}
+
+	_, err = s.Set(context.Background(), &kvv1.SetRequest{Key: []byte("key")})
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("Set returned %v", err)
+	}
+	for _, detail := range status.Convert(err).Details() {
+		if hint, ok := detail.(*replv1.LeaderHint); ok && hint.GetLeaderId() == "node-2" {
+			return
+		}
+	}
+	t.Fatalf("leader hint missing from %v", err)
+}
+
 func TestSetChangesStorageOnlyThroughProposeAndApply(t *testing.T) {
 	clock := &TestTimeSource{t: 100}
 	storage := &MemoryStorage{values: make(map[string]StorageEntry), timeSource: clock}

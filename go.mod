@@ -1,14 +1,14 @@
 module github.com/kirillidk/distributed-kv-storage
 
-go 1.26.0
+go 1.27
 
 require (
 	github.com/chzyer/readline v1.5.1
+	github.com/prometheus/client_golang v1.25.0
 	github.com/stretchr/testify v1.12.1
 	google.golang.org/grpc v1.84.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
-	github.com/prometheus/client_golang v1.25.0
 )
 
 require (
