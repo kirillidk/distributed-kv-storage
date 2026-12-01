@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark"><title>Демо кластера</title>
+  <link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script>
+</head>
+<body>
+<header><div class="wrap bar">
+  <a class="brand" href="#top"><span class="mark" aria-hidden="true">▤</span>Демо кластера</a>
+  <span class="meta">4 узла · 2 шарда · 6 реплик</span>
+  <span class="live" id="live">Подключение…</span>
+  <button id="restore" disabled>Восстановить узлы</button>
+  <button id="proof" disabled title="Подтвердить записи, остановить все узлы, запустить их и проверить данные">Проверить сохранность</button>
+</div></header>
+<main class="wrap" id="top">
+  <div id="error" role="alert" hidden></div>
+  <div id="proof-status" role="status" hidden></div>
+  <div id="shards" class="shard-list" aria-label="Выбор шарда"></div>
+  <div class="workspace">
+    <div class="column">
+      <section class="panel topology">
+        <div class="section-head"><h1 id="topology-title">Состояние кластера</h1><span class="pill" id="quorum">Опрос узлов…</span></div>
+        <div id="map"><canvas id="edges" aria-hidden="true"></canvas>
+          <div class="map-label">РЕПЛИКАЦИЯ</div>
+          <button class="node n0"><strong>node-1</strong><small>Опрос…</small></button>
+          <button class="node n1"><strong>node-2</strong><small>Опрос…</small></button>
+          <button class="node n2"><strong>node-3</strong><small>Опрос…</small></button>
+          <button class="node n3"><strong>node-4</strong><small>Опрос…</small></button>
+          <span class="map-foot" id="connections"></span>
+        </div>
+        <div class="node-detail"><div><strong id="selected">node-1</strong><small id="node-info">Загрузка…</small></div>
+          <div class="actions"><button id="network" disabled>Изолировать узел</button><button id="power" class="danger" disabled>Остановить узел</button></div>
+        </div>
+      </section>
+      <section class="panel keys">
+        <div class="section-head"><h2>Проверка репликации</h2><button id="sample-key" disabled>Ключ шарда</button></div>
+        <form id="kv">
+          <div class="fields"><label>Ключ<input id="key" required maxlength="200" value="demo/message"></label><label>Значение<input id="value" maxlength="800" value="Тестовое значение"></label></div>
+          <div class="key-actions"><span id="key-route" role="status">Определение шарда…</span><div class="actions"><button class="primary" type="submit" id="write" disabled>Записать</button><button id="read" type="button" disabled>Прочитать</button></div></div>
+        </form>
+        <div class="read-caption"><p id="result" role="status">Прочитайте ключ, чтобы сравнить реплики.</p><label><input id="watch" type="checkbox" checked>Автообновление</label></div>
+        <div id="readings"></div>
+      </section>
+    </div>
+    <div class="column">
+      <section class="panel load">
+        <div class="section-head"><h2 id="load-title">Нагрузка</h2><span class="pill" id="load-status">Пауза</span></div>
+        <div class="load-inner">
+          <div class="stats">
+            <div><small>Задано/с</small><b id="requested">0</b></div>
+            <div><small>Отправлено RPC/с</small><b id="sent">0</b></div>
+            <div><small>Подтверждено/с</small><b id="throughput">0</b></div>
+            <div><small>Ошибок/с</small><b id="failures">0</b></div>
+            <div><small>Пропущено/с</small><b id="skipped">0</b></div>
+            <div><small>p95 подтверждений</small><b id="latency">—</b></div>
+          </div>
+          <canvas id="chart" role="img" aria-label="График заданной, отправленной и завершённой нагрузки за 60 секунд"></canvas>
+          <div class="chart-caption"><span><i class="swatch target"></i>Задано <i class="swatch sent"></i>RPC <i class="swatch"></i>Подтверждено <i class="swatch fail"></i>Ошибки <i class="swatch skip"></i>Пропуски</span><span>60 с</span></div>
+          <div class="load-config">
+            <label>Попыток/с всего<input id="rate-number" type="number" min="1" max="10000" value="100" required></label>
+            <label>Ключей / шард<input id="key-count" type="number" min="1" max="10000" value="256" required></label>
+            <label>Значение, байт<input id="value-bytes" type="number" min="16" max="65536" value="256" required></label>
+          </div>
+          <div class="load-actions"><input id="rate" aria-label="Общая интенсивность" type="range" min="1" max="10000" value="100"><button class="primary" id="load" disabled>Запустить</button></div>
+        </div>
+      </section>
+      <details class="panel journal"><summary>Журнал событий <span id="latest-event"></span></summary><ol id="events"></ol></details>
+    </div>
+  </div>
+  <details id="proof-details" hidden><summary>Ход и результаты проверки сохранности</summary><div id="proof-readings"></div></details>
+</main></body></html>
