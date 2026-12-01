@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"log"
+	"net"
 	"os"
 	"strconv"
 
@@ -15,6 +16,7 @@ import (
 
 var (
 	port        = flag.Int("port", 50052, "port number")
+	host        = flag.String("host", "", "gRPC listen host (default: all interfaces)")
 	replAddr    = flag.String("repl-addr", os.Getenv("REPL_CONNECT_ADDR"), "local repl address for durable proposals")
 	metricsAddr = flag.String("metrics-listen", ":2112", "metrics server address")
 )
@@ -39,7 +41,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	server.RunServer(*port, *metricsAddr)
+	server.RunServerAt(net.JoinHostPort(*host, strconv.Itoa(*port)), *metricsAddr)
 }
 
 func shardSetting(name string, fallback uint32) uint32 {

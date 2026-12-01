@@ -2,7 +2,11 @@ BUF ?= buf
 BASE_BRANCH ?= main
 GENERATED_DIRS := api/gen/go internal/repl/gen/go
 
-.PHONY: ci format lint generate check-generated breaking vet test
+.PHONY: ci format lint generate check-generated breaking vet test demo
+
+demo:
+	go build -o .demo-bin/ ./cmd/emulator ./cmd/repl ./cmd/kv-engine
+	./.demo-bin/emulator
 
 ci: lint check-generated vet test
 

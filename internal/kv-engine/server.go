@@ -336,11 +336,15 @@ func (s *server) SetReady(ctx context.Context, in *enginev1.SetReadyRequest) (*e
 }
 
 func (s *server) RunServer(port int, metricsAddr string) {
+	s.RunServerAt(fmt.Sprintf(":%d", port), metricsAddr)
+}
+
+func (s *server) RunServerAt(address, metricsAddr string) {
 	signalChan := make(chan os.Signal, 1)
 	signal.Notify(signalChan, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(signalChan)
 
-	lis, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+	lis, err := net.Listen("tcp", address)
 	if err != nil {
 		log.Fatalf("failed to listen: %v", err)
 	}
