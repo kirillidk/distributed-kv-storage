@@ -33,3 +33,4 @@ go.work.sum
 
 # Local component logs
 /logs/
+/.demo-bin/

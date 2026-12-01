@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark"><title>KV Lab · Стенд Raft</title>
+  <link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script>
+</head>
+<body>
+<header><div class="wrap bar">
+  <a class="brand" href="#top"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>KV Lab</a>
+  <span class="divider"></span><span class="subbrand">Distributed KV Storage</span>
+  <span class="live" id="live">Подключение…</span>
+</div></header>
+<main class="wrap" id="top">
+  <div class="title-row"><div><p class="eyebrow">Лаборатория Raft</p><h1>Пульт кластера</h1></div><span class="meta">1 шард <b> / </b> 3 реплики</span></div>
+  <div id="error" role="alert" hidden></div>
+  <div class="grid">
+    <section class="panel topology"><div class="section-head"><h2>Топология</h2><span class="pill" id="quorum">Опрос узлов…</span></div>
+      <div id="map"><canvas id="edges" aria-hidden="true"></canvas>
+        <div class="map-label">RAFT / DEMO</div>
+        <button class="node n0" data-i="0"><span class="chip-icon" aria-hidden="true">▤</span><strong>node-1</strong><small>Опрос…</small></button>
+        <button class="node n1" data-i="1"><span class="chip-icon" aria-hidden="true">▤</span><strong>node-2</strong><small>Опрос…</small></button>
+        <button class="node n2" data-i="2"><span class="chip-icon" aria-hidden="true">▤</span><strong>node-3</strong><small>Опрос…</small></button>
+        <span class="map-foot" id="connections"></span>
+      </div>
+      <div class="node-detail"><div><strong id="selected">node-1</strong><small id="node-info">Загрузка…</small></div>
+        <div class="actions"><button id="network" disabled>Изолировать</button><button id="power" class="danger" disabled>Остановить</button></div></div>
+    </section>
+    <section class="panel load"><div class="section-head"><h2>Нагрузка</h2><span class="pill" id="load-status">Пауза</span></div>
+      <div class="load-inner"><div class="counter"><strong id="throughput">0</strong><span>успешных записей/с</span></div>
+      <canvas id="chart" role="img" aria-label="График успешных записей и ошибок за 60 секунд"></canvas>
+      <div class="chart-caption"><span><i class="swatch"></i>Записи <i class="swatch fail"></i>Ошибки</span><span>60 с</span></div>
+      <div class="stats"><div><small>Ошибок/с</small><b id="failures">0</b></div><div><small>Задержка p95</small><b id="latency">—</b></div></div>
+      <label class="rate-label" for="rate">Интенсивность <output id="rate-label" for="rate">10 зап/с</output></label>
+      <input id="rate" type="range" min="1" max="50" value="10">
+      <button class="primary wide" id="load" disabled>Запустить нагрузку</button></div>
+    </section>
+    <section class="panel keys"><div class="section-head"><h2>Проверка репликации</h2></div>
+      <form id="kv"><div class="fields"><label>Ключ<input id="key" required maxlength="200" value="demo/message"></label><label>Значение<input id="value" maxlength="800" value="Привет, Raft!"></label></div>
+      <div class="actions"><button class="primary" type="submit" id="write" disabled>Записать</button><button id="read" type="button" disabled>Прочитать со всех</button></div></form>
+      <p class="result" id="result" role="status">Введите ключ, чтобы сравнить значения на репликах.</p>
+      <div id="readings"></div>
+    </section>
+    <section class="panel journal"><div class="section-head"><h2>Журнал событий</h2><span class="meta">UTC</span></div>
+      <ol id="events"></ol>
+    </section>
+  </div>
+</main></body></html>
