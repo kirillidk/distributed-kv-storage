@@ -1,12 +1,15 @@
-package grpcProxy
+package grpcproxy
 
 import (
 	"context"
-	"math/rand"
+	"errors"
+	"fmt"
+	"math/rand/v2"
 	"sync/atomic"
 
 	kvv1 "github.com/kirillidk/distributed-kv-storage/api/gen/go/kv/v1"
 	replv1 "github.com/kirillidk/distributed-kv-storage/api/gen/go/repl/v1"
+	"github.com/kirillidk/distributed-kv-storage/api/replication"
 	"github.com/kirillidk/distributed-kv-storage/api/sharding"
 	"github.com/kirillidk/distributed-kv-storage/internal/manifest"
 	"google.golang.org/grpc"
@@ -20,17 +23,18 @@ type replica struct {
 	engine kvv1.KVServiceClient
 }
 
-type Shard struct {
+type shard struct {
 	replicas []replica
-	// writer is the index of the last known leader, or -1 before one is known.
+	// writer is the index of the last known leader, or -1 during discovery.
 	writer atomic.Int32
+	// Discovery starts at a random replica and cycles through the shard.
+	nextReplica atomic.Uint64
 }
 
 type server struct {
 	kvv1.UnimplementedKVServiceServer
-	manifest    manifest.Manifest
-	shards      []*Shard
-	shardsCount uint32
+	shards []*shard
+	conns  []*grpc.ClientConn
 }
 
 func NewServer(manifestPath string) (*server, error) {
@@ -38,90 +42,108 @@ func NewServer(manifestPath string) (*server, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := cfg.Validate(); err != nil {
-		return nil, err
-	}
 
-	shards := make([]*Shard, len(cfg.Shards))
-	for i, shard := range cfg.SortedShards() {
-		shardState := &Shard{}
-		shardState.writer.Store(-1)
-		for _, replicaConfig := range shard.Replicas {
-			conn, err := grpc.NewClient(replicaConfig.Engine.ConnectAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	s := &server{shards: make([]*shard, 0, len(cfg.Shards))}
+	for _, placement := range cfg.SortedShards() {
+		state := &shard{replicas: make([]replica, 0, len(placement.Replicas))}
+		state.writer.Store(-1)
+		state.nextReplica.Store(uint64(rand.IntN(len(placement.Replicas))))
+		for _, member := range placement.Replicas {
+			conn, err := grpc.NewClient(member.Engine.ConnectAddr,
+				grpc.WithTransportCredentials(insecure.NewCredentials()),
+				grpc.WithDisableRetry(),
+				grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(replication.MaxMessageSize)),
+			)
 			if err != nil {
-				return nil, err
+				return nil, errors.Join(fmt.Errorf("connect to engine on node %q in shard %q: %w", member.NodeID, placement.ID, err), s.Close())
 			}
-			shardState.replicas = append(shardState.replicas, replica{
-				nodeID: replicaConfig.NodeID,
+			s.conns = append(s.conns, conn)
+			state.replicas = append(state.replicas, replica{
+				nodeID: member.NodeID,
 				engine: kvv1.NewKVServiceClient(conn),
 			})
 		}
-		shards[i] = shardState
+		s.shards = append(s.shards, state)
 	}
-	return &server{
-		manifest:    *cfg,
-		shards:      shards,
-		shardsCount: uint32(len(shards)),
-	}, nil
+	return s, nil
 }
 
-func (s *server) shardFor(key []byte) *Shard {
-	return s.shards[sharding.ForKey(key, s.shardsCount)]
+func (s *server) Close() error {
+	var err error
+	for _, conn := range s.conns {
+		err = errors.Join(err, conn.Close())
+	}
+	return err
+}
+
+func (s *server) shardFor(key []byte) *shard {
+	return s.shards[sharding.ForKey(key, uint32(len(s.shards)))]
 }
 
 func (s *server) getNodeForRead(key []byte) kvv1.KVServiceClient {
-	shard := s.shardFor(key)
-	return shard.replicas[rand.Intn(len(shard.replicas))].engine
+	state := s.shardFor(key)
+	return state.replicas[rand.IntN(len(state.replicas))].engine
 }
 
-func (sh *Shard) indexOf(nodeID string) int {
-	for i := range sh.replicas {
-		if sh.replicas[i].nodeID == nodeID {
-			return i
+func (sh *shard) indexOf(nodeID string) int32 {
+	for i, replica := range sh.replicas {
+		if replica.nodeID == nodeID {
+			return int32(i)
 		}
 	}
 	return -1
 }
 
-// leaderHint reads the detail attached by Propose when the contacted replica is
-// not the leader. An empty result means the status carried no usable hint.
-func leaderHint(err error) string {
+func redirectLeader(err error) string {
 	for _, detail := range status.Convert(err).Details() {
-		if hint, ok := detail.(*replv1.LeaderHint); ok {
+		if hint, ok := detail.(*replv1.LeaderHint); ok && hint.GetRejectedBeforeAppend() {
 			return hint.GetLeaderId()
 		}
 	}
 	return ""
 }
 
-func (s *server) write[T any](key []byte, call func(kvv1.KVServiceClient) (T, error)) (T, error) {
-	shard := s.shardFor(key)
-	index := int(shard.writer.Load())
-	if index < 0 || index >= len(shard.replicas) {
-		index = rand.Intn(len(shard.replicas))
+func (sh *shard) forgetWriter(cached int32) {
+	if cached >= 0 && sh.writer.CompareAndSwap(cached, -1) {
+		sh.nextReplica.Store(uint64(cached) + 1)
 	}
-	response, err := call(shard.replicas[index].engine)
-	if err == nil {
-		shard.writer.Store(int32(index))
-		return response, nil
+}
+
+// observeWrite updates the cache only if it still holds the value seen before
+// the call. A nonnegative return value authorizes one redirect for this write.
+func (sh *shard) observeWrite(cached, contacted int32, err error) int32 {
+	switch status.Code(err) {
+	case codes.OK:
+		sh.writer.CompareAndSwap(cached, contacted)
+	case codes.Unavailable:
+		if next := sh.indexOf(redirectLeader(err)); next >= 0 && next != contacted {
+			sh.writer.CompareAndSwap(cached, next)
+			return next
+		}
+		sh.forgetWriter(cached)
+	case codes.DeadlineExceeded:
+		sh.forgetWriter(cached)
 	}
-	if status.Code(err) != codes.Unavailable {
-		var zero T
-		return zero, err
+	return -1
+}
+
+func write[T any](sh *shard, call func(kvv1.KVServiceClient) (T, error)) (T, error) {
+	cached := sh.writer.Load()
+	index := cached
+	if index < 0 {
+		index = int32((sh.nextReplica.Add(1) - 1) % uint64(len(sh.replicas)))
 	}
-	// The selected replica is not the leader. Remember the leader it named and
-	// retry once on it; later writes start there.
-	leader := shard.indexOf(leaderHint(err))
-	if leader < 0 || leader == index {
-		var zero T
-		return zero, err
+	response, err := call(sh.replicas[index].engine)
+	if next := sh.observeWrite(cached, index, err); next >= 0 {
+		response, err = call(sh.replicas[next].engine)
+		// Learn from the redirected call without retrying it again.
+		sh.observeWrite(next, next, err)
 	}
-	shard.writer.Store(int32(leader))
-	return call(shard.replicas[leader].engine)
+	return response, err
 }
 
 func (s *server) Set(ctx context.Context, in *kvv1.SetRequest) (*kvv1.SetResponse, error) {
-	return s.write(in.Key, func(client kvv1.KVServiceClient) (*kvv1.SetResponse, error) {
+	return write(s.shardFor(in.Key), func(client kvv1.KVServiceClient) (*kvv1.SetResponse, error) {
 		return client.Set(ctx, in)
 	})
 }
@@ -135,31 +157,31 @@ func (s *server) GetExpireTime(ctx context.Context, in *kvv1.GetExpireTimeReques
 }
 
 func (s *server) Add(ctx context.Context, in *kvv1.AddRequest) (*kvv1.AddResponse, error) {
-	return s.write(in.Key, func(client kvv1.KVServiceClient) (*kvv1.AddResponse, error) {
+	return write(s.shardFor(in.Key), func(client kvv1.KVServiceClient) (*kvv1.AddResponse, error) {
 		return client.Add(ctx, in)
 	})
 }
 
 func (s *server) Replace(ctx context.Context, in *kvv1.ReplaceRequest) (*kvv1.ReplaceResponse, error) {
-	return s.write(in.Key, func(client kvv1.KVServiceClient) (*kvv1.ReplaceResponse, error) {
+	return write(s.shardFor(in.Key), func(client kvv1.KVServiceClient) (*kvv1.ReplaceResponse, error) {
 		return client.Replace(ctx, in)
 	})
 }
 
 func (s *server) Delete(ctx context.Context, in *kvv1.DeleteRequest) (*kvv1.DeleteResponse, error) {
-	return s.write(in.Key, func(client kvv1.KVServiceClient) (*kvv1.DeleteResponse, error) {
+	return write(s.shardFor(in.Key), func(client kvv1.KVServiceClient) (*kvv1.DeleteResponse, error) {
 		return client.Delete(ctx, in)
 	})
 }
 
 func (s *server) Incr(ctx context.Context, in *kvv1.IncrRequest) (*kvv1.IncrResponse, error) {
-	return s.write(in.Key, func(client kvv1.KVServiceClient) (*kvv1.IncrResponse, error) {
+	return write(s.shardFor(in.Key), func(client kvv1.KVServiceClient) (*kvv1.IncrResponse, error) {
 		return client.Incr(ctx, in)
 	})
 }
 
 func (s *server) Decr(ctx context.Context, in *kvv1.DecrRequest) (*kvv1.DecrResponse, error) {
-	return s.write(in.Key, func(client kvv1.KVServiceClient) (*kvv1.DecrResponse, error) {
+	return write(s.shardFor(in.Key), func(client kvv1.KVServiceClient) (*kvv1.DecrResponse, error) {
 		return client.Decr(ctx, in)
 	})
 }

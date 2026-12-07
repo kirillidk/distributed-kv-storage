@@ -1,4 +1,4 @@
-package grpcProxy
+package grpcproxy
 
 import (
 	"context"
@@ -21,13 +21,12 @@ func (f *fakeKV) Set(_ context.Context, in *kvv1.SetRequest, _ ...grpc.CallOptio
 	return f.set(in)
 }
 
-func notLeader(leaderID string) error {
+func notLeader(t *testing.T, leaderID string, rejectedBeforeAppend bool) error {
+	t.Helper()
 	hinted, err := status.New(codes.Unavailable, "local repl is not the Raft leader").WithDetails(
-		&replv1.LeaderHint{LeaderId: leaderID},
+		&replv1.LeaderHint{LeaderId: leaderID, RejectedBeforeAppend: rejectedBeforeAppend},
 	)
-	if err != nil {
-		panic(err)
-	}
+	require.NoError(t, err)
 	return hinted.Err()
 }
 
@@ -35,26 +34,26 @@ func TestWriteRetriesOnLeaderAndRemembersIt(t *testing.T) {
 	var followerWrites, leaderWrites int
 	follower := &fakeKV{set: func(*kvv1.SetRequest) (*kvv1.SetResponse, error) {
 		followerWrites++
-		return nil, notLeader("node-2")
+		return nil, notLeader(t, "node-2", true)
 	}}
 	leader := &fakeKV{set: func(*kvv1.SetRequest) (*kvv1.SetResponse, error) {
 		leaderWrites++
 		return &kvv1.SetResponse{}, nil
 	}}
-	shard := &Shard{
+	state := &shard{
 		replicas: []replica{
 			{nodeID: "node-1", engine: follower},
 			{nodeID: "node-2", engine: leader},
 		},
 	}
-	shard.writer.Store(0)
-	s := &server{shards: []*Shard{shard}, shardsCount: 1}
+	state.writer.Store(-1)
+	s := &server{shards: []*shard{state}}
 
 	_, err := s.Set(context.Background(), &kvv1.SetRequest{Key: []byte("key")})
 	require.NoError(t, err)
 	require.Equal(t, 1, followerWrites)
 	require.Equal(t, 1, leaderWrites)
-	require.Equal(t, int32(1), shard.writer.Load())
+	require.Equal(t, int32(1), state.writer.Load())
 
 	_, err = s.Set(context.Background(), &kvv1.SetRequest{Key: []byte("key")})
 	require.NoError(t, err)
@@ -62,37 +61,90 @@ func TestWriteRetriesOnLeaderAndRemembersIt(t *testing.T) {
 	require.Equal(t, 2, leaderWrites)
 }
 
-func TestWriteKeepsLeaderWhenNoLeaderIsKnown(t *testing.T) {
-	followerWrites := 0
-	follower := &fakeKV{set: func(*kvv1.SetRequest) (*kvv1.SetResponse, error) {
-		followerWrites++
-		return nil, status.Error(codes.Unavailable, "local repl is not the Raft leader")
-	}}
-	shard := &Shard{
-		replicas: []replica{{nodeID: "node-1", engine: follower}},
-	}
-	shard.writer.Store(0)
-	s := &server{shards: []*Shard{shard}, shardsCount: 1}
+func TestWriteResumesDiscoveryAfterUncertainResult(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  error
+	}{
+		{"unavailable", status.Error(codes.Unavailable, "connection closed")},
+		{"deadline", status.Error(codes.DeadlineExceeded, "request timed out")},
+		{"unmarked hint", notLeader(t, "node-2", false)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var oldWrites, newWrites int
+			oldLeader := &fakeKV{set: func(*kvv1.SetRequest) (*kvv1.SetResponse, error) {
+				oldWrites++
+				return nil, tt.err
+			}}
+			newLeader := &fakeKV{set: func(*kvv1.SetRequest) (*kvv1.SetResponse, error) {
+				newWrites++
+				return &kvv1.SetResponse{}, nil
+			}}
+			state := &shard{replicas: []replica{
+				{nodeID: "node-1", engine: oldLeader},
+				{nodeID: "node-2", engine: newLeader},
+			}}
+			state.writer.Store(0)
+			s := &server{shards: []*shard{state}}
+			in := &kvv1.SetRequest{Key: []byte("key")}
 
-	_, err := s.Set(context.Background(), &kvv1.SetRequest{Key: []byte("key")})
-	require.Equal(t, codes.Unavailable, status.Code(err))
-	require.Equal(t, 1, followerWrites)
-	require.Equal(t, int32(0), shard.writer.Load())
+			_, err := s.Set(context.Background(), in)
+			require.ErrorIs(t, err, tt.err)
+			require.Equal(t, 1, oldWrites)
+			require.Zero(t, newWrites)
+			require.Equal(t, int32(-1), state.writer.Load())
+
+			_, err = s.Set(context.Background(), in)
+			require.NoError(t, err)
+			require.Equal(t, 1, oldWrites)
+			require.Equal(t, 1, newWrites)
+			require.Equal(t, int32(1), state.writer.Load())
+		})
+	}
 }
 
 func TestWriteDoesNotRetryItself(t *testing.T) {
 	writes := 0
 	follower := &fakeKV{set: func(*kvv1.SetRequest) (*kvv1.SetResponse, error) {
 		writes++
-		return nil, notLeader("node-1")
+		return nil, notLeader(t, "node-1", true)
 	}}
-	shard := &Shard{
+	state := &shard{
 		replicas: []replica{{nodeID: "node-1", engine: follower}},
 	}
-	shard.writer.Store(0)
-	s := &server{shards: []*Shard{shard}, shardsCount: 1}
+	state.writer.Store(0)
+	s := &server{shards: []*shard{state}}
 
 	_, err := s.Set(context.Background(), &kvv1.SetRequest{Key: []byte("key")})
 	require.Equal(t, codes.Unavailable, status.Code(err))
 	require.Equal(t, 1, writes)
+}
+
+func TestFailedRedirectClearsCachedLeader(t *testing.T) {
+	follower := &fakeKV{set: func(*kvv1.SetRequest) (*kvv1.SetResponse, error) {
+		return nil, notLeader(t, "node-2", true)
+	}}
+	unavailable := status.Error(codes.Unavailable, "connection refused")
+	offline := &fakeKV{set: func(*kvv1.SetRequest) (*kvv1.SetResponse, error) {
+		return nil, unavailable
+	}}
+	newLeader := &fakeKV{set: func(*kvv1.SetRequest) (*kvv1.SetResponse, error) {
+		return &kvv1.SetResponse{}, nil
+	}}
+	state := &shard{replicas: []replica{
+		{nodeID: "node-1", engine: follower},
+		{nodeID: "node-2", engine: offline},
+		{nodeID: "node-3", engine: newLeader},
+	}}
+	state.writer.Store(0)
+	s := &server{shards: []*shard{state}}
+	in := &kvv1.SetRequest{Key: []byte("key")}
+
+	_, err := s.Set(context.Background(), in)
+	require.ErrorIs(t, err, unavailable)
+	require.Equal(t, int32(-1), state.writer.Load())
+
+	_, err = s.Set(context.Background(), in)
+	require.NoError(t, err)
+	require.Equal(t, int32(2), state.writer.Load())
 }

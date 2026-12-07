@@ -20,6 +20,25 @@ services:
       - "2112:2112"
     stop_grace_period: 10s
 
+  grpc-proxy:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      target: grpc-proxy
+    image: distributed-kv-storage-grpc-proxy:local
+    command:
+      - --manifest
+      - /etc/distributed-kv/cluster.yaml
+      - --listen
+      - 0.0.0.0:9000
+    volumes:
+      - ./cluster.yaml:/etc/distributed-kv/cluster.yaml:ro
+    ports:
+      - "127.0.0.1:9000:9000"
+    depends_on:
+      - node-1
+    stop_grace_period: 10s
+
   prometheus:
     image: prom/prometheus:v2.55.1
     volumes:

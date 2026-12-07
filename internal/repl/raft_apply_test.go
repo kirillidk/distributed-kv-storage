@@ -104,8 +104,14 @@ func TestPendingProposalFailsOnTermChangeAndOnlyReplacementIsApplied(t *testing.
 	if err != nil || !response.Success {
 		t.Fatalf("replacement: %v, %v", response, err)
 	}
-	if err := <-done; status.Code(err) != codes.Unavailable {
+	err = <-done
+	if status.Code(err) != codes.Unavailable {
 		t.Fatalf("old proposal completed using replacement at same offset: %v", err)
+	}
+	for _, detail := range status.Convert(err).Details() {
+		if _, ok := detail.(*replv1.LeaderHint); ok {
+			t.Fatalf("proposal already appended carried a redirect: %v", err)
+		}
 	}
 	if err := s.recover(ctx); err != nil {
 		t.Fatal(err)
@@ -225,7 +231,24 @@ func TestRaftClusterAppliesKVCommandsOnEveryNodeAndAfterFailover(t *testing.T) {
 	requestCtx, stopRequest := context.WithTimeout(ctx, 10*time.Second)
 	defer stopRequest()
 	id, elected := c.waitLeader(t, 1)
-	if _, err := clients[id].Set(requestCtx, &kvv1.SetRequest{Key: []byte("counter"), Value: []byte("10")}); err != nil {
+	set := &kvv1.SetRequest{Key: []byte("counter"), Value: []byte("10")}
+	follower := (id + 1) % len(clients)
+	_, err := clients[follower].Set(requestCtx, set)
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("follower did not reject write: %v", err)
+	}
+	details := status.Convert(err).Details()
+	if len(details) != 1 {
+		t.Fatalf("follower write did not return one leader hint: %v", err)
+	}
+	hint, ok := details[0].(*replv1.LeaderHint)
+	if !ok || hint.GetLeaderId() != c.nodes[id].id || !hint.GetRejectedBeforeAppend() {
+		t.Fatalf("follower returned an invalid leader hint: %v", details)
+	}
+	if c.nodes[follower].wal.LastOffset() != 0 {
+		t.Fatal("follower appended the rejected write")
+	}
+	if _, err := clients[id].Set(requestCtx, set); err != nil {
 		t.Fatal(err)
 	}
 	if response, err := clients[id].Incr(requestCtx, &kvv1.IncrRequest{Key: []byte("counter"), Delta: 2}); err != nil || response.GetValue() != 12 {

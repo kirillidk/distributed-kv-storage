@@ -62,7 +62,7 @@ func (s *proposalServer) Propose(ctx context.Context, in *replv1.ProposeRequest)
 	if s.raft != nil {
 		offset, err = s.raft.appendProposal(ctx, in.Payload)
 		if err != nil {
-			return nil, s.withLeaderHint(err)
+			return nil, err
 		}
 	} else {
 		offset, err = s.wal.Append(in.Payload)
@@ -83,24 +83,6 @@ func (s *proposalServer) Propose(ctx context.Context, in *replv1.ProposeRequest)
 		return nil, err
 	}
 	return &replv1.ProposeResponse{Result: result}, nil
-}
-
-// withLeaderHint tells a client which replica to retry when this one cannot
-// accept the proposal as leader. A gRPC error cannot carry a response body, so
-// the leader ID travels as a status detail and survives the engine hop.
-func (s *proposalServer) withLeaderHint(err error) error {
-	if status.Code(err) != codes.Unavailable {
-		return err
-	}
-	leaderID := s.raft.status().LeaderID
-	if leaderID == "" {
-		return err
-	}
-	hinted, detailErr := status.Convert(err).WithDetails(&replv1.LeaderHint{LeaderId: leaderID})
-	if detailErr != nil {
-		return err
-	}
-	return hinted.Err()
 }
 
 func (s *proposalServer) recover(ctx context.Context) error {

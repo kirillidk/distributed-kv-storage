@@ -70,7 +70,7 @@ func (p callbackProposer) Propose(ctx context.Context, in *replv1.ProposeRequest
 func TestMutationPropagatesLeaderHint(t *testing.T) {
 	s := newServer(CreateMemoryStorage(), SystemTimeSource{})
 	hinted, err := status.New(codes.Unavailable, "local repl is not the Raft leader").WithDetails(
-		&replv1.LeaderHint{LeaderId: "node-2"},
+		&replv1.LeaderHint{LeaderId: "node-2", RejectedBeforeAppend: true},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -84,7 +84,7 @@ func TestMutationPropagatesLeaderHint(t *testing.T) {
 		t.Fatalf("Set returned %v", err)
 	}
 	for _, detail := range status.Convert(err).Details() {
-		if hint, ok := detail.(*replv1.LeaderHint); ok && hint.GetLeaderId() == "node-2" {
+		if hint, ok := detail.(*replv1.LeaderHint); ok && hint.GetLeaderId() == "node-2" && hint.GetRejectedBeforeAppend() {
 			return
 		}
 	}

@@ -128,14 +128,15 @@ func (x *ProposeResponse) GetResult() []byte {
 	return nil
 }
 
-// LeaderHint is attached to Propose's Unavailable status when the local replica
-// is not the elected leader. Propose errors cannot carry a response body, so
-// the hint travels as a status detail that intermediate gRPC services preserve.
+// LeaderHint is attached to Propose's Unavailable status when a replica
+// rejects the proposal before append and knows the current leader.
 type LeaderHint struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	LeaderId      string                 `protobuf:"bytes,1,opt,name=leader_id,json=leaderId,proto3" json:"leader_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	LeaderId string                 `protobuf:"bytes,1,opt,name=leader_id,json=leaderId,proto3" json:"leader_id,omitempty"`
+	// True authorizes the client to resubmit this proposal to leader_id.
+	RejectedBeforeAppend bool `protobuf:"varint,2,opt,name=rejected_before_append,json=rejectedBeforeAppend,proto3" json:"rejected_before_append,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *LeaderHint) Reset() {
@@ -175,6 +176,13 @@ func (x *LeaderHint) GetLeaderId() string {
 	return ""
 }
 
+func (x *LeaderHint) GetRejectedBeforeAppend() bool {
+	if x != nil {
+		return x.RejectedBeforeAppend
+	}
+	return false
+}
+
 var File_repl_v1_repl_proto protoreflect.FileDescriptor
 
 const file_repl_v1_repl_proto_rawDesc = "" +
@@ -186,10 +194,11 @@ const file_repl_v1_repl_proto_rawDesc = "" +
 	"cluster_id\x18\x02 \x01(\tR\tclusterId\x12\x19\n" +
 	"\bshard_id\x18\x03 \x01(\tR\ashardId\")\n" +
 	"\x0fProposeResponse\x12\x16\n" +
-	"\x06result\x18\x01 \x01(\fR\x06result\")\n" +
+	"\x06result\x18\x01 \x01(\fR\x06result\"_\n" +
 	"\n" +
 	"LeaderHint\x12\x1b\n" +
-	"\tleader_id\x18\x01 \x01(\tR\bleaderId2K\n" +
+	"\tleader_id\x18\x01 \x01(\tR\bleaderId\x124\n" +
+	"\x16rejected_before_append\x18\x02 \x01(\bR\x14rejectedBeforeAppend2K\n" +
 	"\vReplService\x12<\n" +
 	"\aPropose\x12\x17.repl.v1.ProposeRequest\x1a\x18.repl.v1.ProposeResponseBGZEgithub.com/kirillidk/distributed-kv-storage/api/gen/go/repl/v1;replv1b\x06proto3"
 
