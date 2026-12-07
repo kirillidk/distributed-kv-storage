@@ -128,6 +128,61 @@ func (x *ProposeResponse) GetResult() []byte {
 	return nil
 }
 
+// LeaderHint is attached to Propose's Unavailable status when a replica
+// rejects the proposal before append and knows the current leader.
+type LeaderHint struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	LeaderId string                 `protobuf:"bytes,1,opt,name=leader_id,json=leaderId,proto3" json:"leader_id,omitempty"`
+	// True authorizes the client to resubmit this proposal to leader_id.
+	RejectedBeforeAppend bool `protobuf:"varint,2,opt,name=rejected_before_append,json=rejectedBeforeAppend,proto3" json:"rejected_before_append,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *LeaderHint) Reset() {
+	*x = LeaderHint{}
+	mi := &file_repl_v1_repl_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LeaderHint) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LeaderHint) ProtoMessage() {}
+
+func (x *LeaderHint) ProtoReflect() protoreflect.Message {
+	mi := &file_repl_v1_repl_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LeaderHint.ProtoReflect.Descriptor instead.
+func (*LeaderHint) Descriptor() ([]byte, []int) {
+	return file_repl_v1_repl_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *LeaderHint) GetLeaderId() string {
+	if x != nil {
+		return x.LeaderId
+	}
+	return ""
+}
+
+func (x *LeaderHint) GetRejectedBeforeAppend() bool {
+	if x != nil {
+		return x.RejectedBeforeAppend
+	}
+	return false
+}
+
 var File_repl_v1_repl_proto protoreflect.FileDescriptor
 
 const file_repl_v1_repl_proto_rawDesc = "" +
@@ -139,7 +194,11 @@ const file_repl_v1_repl_proto_rawDesc = "" +
 	"cluster_id\x18\x02 \x01(\tR\tclusterId\x12\x19\n" +
 	"\bshard_id\x18\x03 \x01(\tR\ashardId\")\n" +
 	"\x0fProposeResponse\x12\x16\n" +
-	"\x06result\x18\x01 \x01(\fR\x06result2K\n" +
+	"\x06result\x18\x01 \x01(\fR\x06result\"_\n" +
+	"\n" +
+	"LeaderHint\x12\x1b\n" +
+	"\tleader_id\x18\x01 \x01(\tR\bleaderId\x124\n" +
+	"\x16rejected_before_append\x18\x02 \x01(\bR\x14rejectedBeforeAppend2K\n" +
 	"\vReplService\x12<\n" +
 	"\aPropose\x12\x17.repl.v1.ProposeRequest\x1a\x18.repl.v1.ProposeResponseBGZEgithub.com/kirillidk/distributed-kv-storage/api/gen/go/repl/v1;replv1b\x06proto3"
 
@@ -155,10 +214,11 @@ func file_repl_v1_repl_proto_rawDescGZIP() []byte {
 	return file_repl_v1_repl_proto_rawDescData
 }
 
-var file_repl_v1_repl_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
+var file_repl_v1_repl_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
 var file_repl_v1_repl_proto_goTypes = []any{
 	(*ProposeRequest)(nil),  // 0: repl.v1.ProposeRequest
 	(*ProposeResponse)(nil), // 1: repl.v1.ProposeResponse
+	(*LeaderHint)(nil),      // 2: repl.v1.LeaderHint
 }
 var file_repl_v1_repl_proto_depIdxs = []int32{
 	0, // 0: repl.v1.ReplService.Propose:input_type -> repl.v1.ProposeRequest
@@ -181,7 +241,7 @@ func file_repl_v1_repl_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_repl_v1_repl_proto_rawDesc), len(file_repl_v1_repl_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   2,
+			NumMessages:   3,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

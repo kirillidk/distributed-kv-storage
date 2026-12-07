@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	replv1 "github.com/kirillidk/distributed-kv-storage/api/gen/go/repl/v1"
 	"github.com/kirillidk/distributed-kv-storage/api/replication"
 	raftv1 "github.com/kirillidk/distributed-kv-storage/internal/repl/gen/go/repl/raft/v1"
 	"google.golang.org/grpc/codes"
@@ -222,7 +223,16 @@ func (r *raftNode) appendProposal(ctx context.Context, payload []byte) (uint64, 
 		return 0, err
 	}
 	if r.role != leader {
-		return 0, status.Error(codes.Unavailable, "local repl is not the Raft leader")
+		rejected := status.New(codes.Unavailable, "local repl is not the Raft leader")
+		if r.leaderID != "" {
+			hinted, err := rejected.WithDetails(&replv1.LeaderHint{
+				LeaderId: r.leaderID, RejectedBeforeAppend: true,
+			})
+			if err == nil {
+				rejected = hinted
+			}
+		}
+		return 0, rejected.Err()
 	}
 	if len(payload) == 0 {
 		return 0, status.Error(codes.InvalidArgument, "empty payload")

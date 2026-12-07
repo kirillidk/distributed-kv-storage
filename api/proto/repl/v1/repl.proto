@@ -20,3 +20,11 @@ message ProposeResponse {
   // Opaque result returned by the local engine after commit and Apply.
   bytes result = 1;
 }
+
+// LeaderHint is attached to Propose's Unavailable status when a replica
+// rejects the proposal before append and knows the current leader.
+message LeaderHint {
+  string leader_id = 1;
+  // True authorizes the client to resubmit this proposal to leader_id.
+  bool rejected_before_append = 2;
+}
