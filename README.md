@@ -1,7 +1,7 @@
 # Distributed KV Storage
 
-Distributed key-value storage written in Go. The project consists of separate
-`kv-engine`, `repl`, `kvctl`, and `clusterstat` binaries.
+Distributed key-value storage written in Go. The project includes `kv-engine`,
+`repl`, `kvctl`, `clusterstat`, and a local demo controller, `emulator`.
 
 ## API contracts
 
