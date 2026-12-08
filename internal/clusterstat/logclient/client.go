@@ -32,6 +32,31 @@ func New(components []config.Component, timeout time.Duration) *Client {
 	return &Client{replAddr: m, timeout: timeout}
 }
 
+func (c *Client) ManifestStatus(ctx context.Context, clusterID, nodeID, shardID string) (*replv1.GetManifestStatusResponse, error) {
+	conn, err := c.connect(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	return replv1.NewReplAdminServiceClient(conn).GetManifestStatus(ctx, &replv1.GetManifestStatusRequest{
+		ClusterId: clusterID, ShardId: shardID,
+	})
+}
+
+func (c *Client) connect(nodeID string) (*grpc.ClientConn, error) {
+	addr, ok := c.replAddr[nodeID]
+	if !ok {
+		return nil, fmt.Errorf("no repl address for node %q", nodeID)
+	}
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		return nil, fmt.Errorf("dial repl %s: %w", addr, err)
+	}
+	return conn, nil
+}
+
 func toLogComponent(typ config.ComponentType) (replv1.LogComponent, error) {
 	switch typ {
 	case config.TypeRepl:
@@ -65,9 +90,9 @@ func (c *Client) ReadPage(ctx context.Context, nodeID string, typ config.Compone
 		maxTotal = PageBytes
 	}
 
-	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := c.connect(nodeID)
 	if err != nil {
-		return nil, fmt.Errorf("dial repl %s: %w", addr, err)
+		return nil, err
 	}
 	defer conn.Close()
 

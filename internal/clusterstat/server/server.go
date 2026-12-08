@@ -13,6 +13,9 @@ import (
 	"github.com/kirillidk/distributed-kv-storage/internal/clusterstat/logclient"
 	"github.com/kirillidk/distributed-kv-storage/internal/clusterstat/promclient"
 	"github.com/kirillidk/distributed-kv-storage/internal/clusterstat/web"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 type Server struct {
@@ -60,6 +63,38 @@ func (s *Server) Start() error {
 
 func (s *Server) Shutdown(ctx context.Context) error {
 	return s.httpServer.Shutdown(ctx)
+}
+
+// ServeManifestStatus registers the cluster's read-only rollout endpoint.
+func (s *Server) ServeManifestStatus(clusterID, coordinatorID string) {
+	s.httpServer.Handler.(*http.ServeMux).HandleFunc("GET /api/v1/manifest", func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		nodeID := query.Get("node_id")
+		if nodeID == "" {
+			nodeID = coordinatorID
+		}
+		if _, found := s.collector.Lookup(nodeID, config.TypeRepl, ""); !found {
+			http.NotFound(w, r)
+			return
+		}
+		state, err := s.logs.ManifestStatus(r.Context(), clusterID, nodeID, query.Get("shard_id"))
+		if status.Code(err) == codes.NotFound {
+			http.NotFound(w, r)
+			return
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		data, err := (protojson.MarshalOptions{UseProtoNames: true}).Marshal(state)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(data)
+	})
 }
 
 func (s *Server) serveIndex(w http.ResponseWriter, r *http.Request) {
