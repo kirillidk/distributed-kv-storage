@@ -19,16 +19,24 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	ReplAdminService_ReadLogs_FullMethodName = "/repl.v1.ReplAdminService/ReadLogs"
+	ReplAdminService_ReadLogs_FullMethodName                = "/repl.v1.ReplAdminService/ReadLogs"
+	ReplAdminService_ApplyManifest_FullMethodName           = "/repl.v1.ReplAdminService/ApplyManifest"
+	ReplAdminService_GetManifestStatus_FullMethodName       = "/repl.v1.ReplAdminService/GetManifestStatus"
+	ReplAdminService_ReplaceEngine_FullMethodName           = "/repl.v1.ReplAdminService/ReplaceEngine"
+	ReplAdminService_TransferShardLeadership_FullMethodName = "/repl.v1.ReplAdminService/TransferShardLeadership"
 )
 
 // ReplAdminServiceClient is the client API for ReplAdminService service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// ReplAdminService exposes diagnostic logs owned by the local repl.
+// ReplAdminService exposes diagnostics and coordinates engine rollouts.
 type ReplAdminServiceClient interface {
 	ReadLogs(ctx context.Context, in *ReadLogsRequest, opts ...grpc.CallOption) (*ReadLogsResponse, error)
+	ApplyManifest(ctx context.Context, in *ApplyManifestRequest, opts ...grpc.CallOption) (*ApplyManifestResponse, error)
+	GetManifestStatus(ctx context.Context, in *GetManifestStatusRequest, opts ...grpc.CallOption) (*GetManifestStatusResponse, error)
+	ReplaceEngine(ctx context.Context, in *ReplaceEngineRequest, opts ...grpc.CallOption) (*ReplaceEngineResponse, error)
+	TransferShardLeadership(ctx context.Context, in *TransferShardLeadershipRequest, opts ...grpc.CallOption) (*TransferShardLeadershipResponse, error)
 }
 
 type replAdminServiceClient struct {
@@ -49,13 +57,57 @@ func (c *replAdminServiceClient) ReadLogs(ctx context.Context, in *ReadLogsReque
 	return out, nil
 }
 
+func (c *replAdminServiceClient) ApplyManifest(ctx context.Context, in *ApplyManifestRequest, opts ...grpc.CallOption) (*ApplyManifestResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ApplyManifestResponse)
+	err := c.cc.Invoke(ctx, ReplAdminService_ApplyManifest_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *replAdminServiceClient) GetManifestStatus(ctx context.Context, in *GetManifestStatusRequest, opts ...grpc.CallOption) (*GetManifestStatusResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetManifestStatusResponse)
+	err := c.cc.Invoke(ctx, ReplAdminService_GetManifestStatus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *replAdminServiceClient) ReplaceEngine(ctx context.Context, in *ReplaceEngineRequest, opts ...grpc.CallOption) (*ReplaceEngineResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReplaceEngineResponse)
+	err := c.cc.Invoke(ctx, ReplAdminService_ReplaceEngine_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *replAdminServiceClient) TransferShardLeadership(ctx context.Context, in *TransferShardLeadershipRequest, opts ...grpc.CallOption) (*TransferShardLeadershipResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TransferShardLeadershipResponse)
+	err := c.cc.Invoke(ctx, ReplAdminService_TransferShardLeadership_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ReplAdminServiceServer is the server API for ReplAdminService service.
 // All implementations must embed UnimplementedReplAdminServiceServer
 // for forward compatibility.
 //
-// ReplAdminService exposes diagnostic logs owned by the local repl.
+// ReplAdminService exposes diagnostics and coordinates engine rollouts.
 type ReplAdminServiceServer interface {
 	ReadLogs(context.Context, *ReadLogsRequest) (*ReadLogsResponse, error)
+	ApplyManifest(context.Context, *ApplyManifestRequest) (*ApplyManifestResponse, error)
+	GetManifestStatus(context.Context, *GetManifestStatusRequest) (*GetManifestStatusResponse, error)
+	ReplaceEngine(context.Context, *ReplaceEngineRequest) (*ReplaceEngineResponse, error)
+	TransferShardLeadership(context.Context, *TransferShardLeadershipRequest) (*TransferShardLeadershipResponse, error)
 	mustEmbedUnimplementedReplAdminServiceServer()
 }
 
@@ -68,6 +120,18 @@ type UnimplementedReplAdminServiceServer struct{}
 
 func (UnimplementedReplAdminServiceServer) ReadLogs(context.Context, *ReadLogsRequest) (*ReadLogsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ReadLogs not implemented")
+}
+func (UnimplementedReplAdminServiceServer) ApplyManifest(context.Context, *ApplyManifestRequest) (*ApplyManifestResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ApplyManifest not implemented")
+}
+func (UnimplementedReplAdminServiceServer) GetManifestStatus(context.Context, *GetManifestStatusRequest) (*GetManifestStatusResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetManifestStatus not implemented")
+}
+func (UnimplementedReplAdminServiceServer) ReplaceEngine(context.Context, *ReplaceEngineRequest) (*ReplaceEngineResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ReplaceEngine not implemented")
+}
+func (UnimplementedReplAdminServiceServer) TransferShardLeadership(context.Context, *TransferShardLeadershipRequest) (*TransferShardLeadershipResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method TransferShardLeadership not implemented")
 }
 func (UnimplementedReplAdminServiceServer) mustEmbedUnimplementedReplAdminServiceServer() {}
 func (UnimplementedReplAdminServiceServer) testEmbeddedByValue()                          {}
@@ -108,6 +172,78 @@ func _ReplAdminService_ReadLogs_Handler(srv interface{}, ctx context.Context, de
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ReplAdminService_ApplyManifest_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ApplyManifestRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ReplAdminServiceServer).ApplyManifest(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ReplAdminService_ApplyManifest_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ReplAdminServiceServer).ApplyManifest(ctx, req.(*ApplyManifestRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ReplAdminService_GetManifestStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetManifestStatusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ReplAdminServiceServer).GetManifestStatus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ReplAdminService_GetManifestStatus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ReplAdminServiceServer).GetManifestStatus(ctx, req.(*GetManifestStatusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ReplAdminService_ReplaceEngine_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReplaceEngineRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ReplAdminServiceServer).ReplaceEngine(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ReplAdminService_ReplaceEngine_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ReplAdminServiceServer).ReplaceEngine(ctx, req.(*ReplaceEngineRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ReplAdminService_TransferShardLeadership_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TransferShardLeadershipRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ReplAdminServiceServer).TransferShardLeadership(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ReplAdminService_TransferShardLeadership_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ReplAdminServiceServer).TransferShardLeadership(ctx, req.(*TransferShardLeadershipRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ReplAdminService_ServiceDesc is the grpc.ServiceDesc for ReplAdminService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -118,6 +254,22 @@ var ReplAdminService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ReadLogs",
 			Handler:    _ReplAdminService_ReadLogs_Handler,
+		},
+		{
+			MethodName: "ApplyManifest",
+			Handler:    _ReplAdminService_ApplyManifest_Handler,
+		},
+		{
+			MethodName: "GetManifestStatus",
+			Handler:    _ReplAdminService_GetManifestStatus_Handler,
+		},
+		{
+			MethodName: "ReplaceEngine",
+			Handler:    _ReplAdminService_ReplaceEngine_Handler,
+		},
+		{
+			MethodName: "TransferShardLeadership",
+			Handler:    _ReplAdminService_TransferShardLeadership_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

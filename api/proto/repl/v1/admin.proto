@@ -4,10 +4,103 @@ package repl.v1;
 
 option go_package = "github.com/kirillidk/distributed-kv-storage/api/gen/go/repl/v1;replv1";
 
-// ReplAdminService exposes diagnostic logs owned by the local repl.
+// ReplAdminService exposes diagnostics and coordinates engine rollouts.
 service ReplAdminService {
   rpc ReadLogs(ReadLogsRequest) returns (ReadLogsResponse);
+  rpc ApplyManifest(ApplyManifestRequest) returns (ApplyManifestResponse);
+  rpc GetManifestStatus(GetManifestStatusRequest) returns (GetManifestStatusResponse);
+  rpc ReplaceEngine(ReplaceEngineRequest) returns (ReplaceEngineResponse);
+  rpc TransferShardLeadership(TransferShardLeadershipRequest) returns (TransferShardLeadershipResponse);
 }
+
+message ApplyManifestRequest {
+  string cluster_id = 1;
+  string expected_revision = 2;
+  bytes desired_manifest = 3;
+  uint32 batch_size = 4;
+  uint64 expected_generation = 5;
+}
+
+message ApplyManifestResponse {
+  ManifestOperation operation = 1;
+}
+
+message GetManifestStatusRequest {
+  string cluster_id = 1;
+  // Empty returns all local replicas.
+  string shard_id = 2;
+}
+
+message GetManifestStatusResponse {
+  string node_id = 1;
+  string topology_revision = 2;
+  // The coordinator publishes the last fully applied revision.
+  string current_revision = 3;
+  ManifestOperation operation = 4;
+  repeated ManifestReplicaStatus replicas = 5;
+}
+
+enum ManifestOperationPhase {
+  MANIFEST_OPERATION_PHASE_UNSPECIFIED = 0;
+  MANIFEST_OPERATION_PHASE_RUNNING = 1;
+  MANIFEST_OPERATION_PHASE_COMPLETED = 2;
+  MANIFEST_OPERATION_PHASE_FAILED = 3;
+}
+
+message ManifestOperation {
+  string revision = 1;
+  uint64 generation = 2;
+  ManifestOperationPhase phase = 3;
+  uint32 completed = 4;
+  uint32 total = 5;
+  string failed_shard_id = 6;
+  string failed_node_id = 7;
+  string error = 8;
+}
+
+message ManifestReplicaStatus {
+  string shard_id = 1;
+  string column_id = 2;
+  string engine_revision = 3;
+  uint64 generation = 4;
+  bool ready = 5;
+  uint64 applied_offset = 6;
+  uint64 commit_offset = 7;
+  uint64 recovery_offset = 8;
+  int64 pid = 9;
+  string error = 10;
+  uint64 term = 11;
+  string leader_id = 12;
+  // True on a running leader with recent acknowledgments from a majority.
+  bool has_quorum = 13;
+}
+
+message ReplaceEngineRequest {
+  string cluster_id = 1;
+  string node_id = 2;
+  string shard_id = 3;
+  string topology_revision = 4;
+  uint64 generation = 5;
+  string expected_engine_revision = 6;
+  repeated string command = 7;
+  int64 restart_delay_nanos = 8;
+  int64 shutdown_timeout_nanos = 9;
+  uint64 recovery_offset = 10;
+  uint64 leader_term = 11;
+  string leader_id = 12;
+}
+
+message ReplaceEngineResponse {}
+
+message TransferShardLeadershipRequest {
+  string cluster_id = 1;
+  string node_id = 2;
+  string shard_id = 3;
+  string successor_id = 4;
+  uint64 term = 5;
+}
+
+message TransferShardLeadershipResponse {}
 
 enum LogComponent {
   LOG_COMPONENT_UNSPECIFIED = 0;

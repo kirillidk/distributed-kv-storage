@@ -168,7 +168,8 @@ func (h teeLogHandler) WithGroup(name string) slog.Handler {
 
 type replAdminServer struct {
 	replv1.UnimplementedReplAdminServiceServer
-	logs *componentLogs
+	logs    *componentLogs
+	updates *manifestAdmin
 }
 
 func (s *replAdminServer) ReadLogs(ctx context.Context, in *replv1.ReadLogsRequest) (*replv1.ReadLogsResponse, error) {

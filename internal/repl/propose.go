@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	enginev1 "github.com/kirillidk/distributed-kv-storage/api/gen/go/engine/v1"
@@ -20,20 +21,34 @@ const engineRPCTimeout = time.Second
 // a lock to keep Apply offsets contiguous, including after an uncertain RPC result.
 type proposalServer struct {
 	replv1.UnimplementedReplServiceServer
-	mu            sync.Mutex
-	wal           *WAL
-	raft          *raftNode
-	engine        enginev1.EngineServiceClient
-	ready         bool
-	appliedOffset uint64
-	setReady      func(bool)
+	mu              sync.Mutex
+	wal             *WAL
+	raft            *raftNode
+	engine          enginev1.EngineServiceClient
+	ready           bool
+	appliedOffset   uint64
+	setReady        func(bool)
+	onRecovered     func()
+	onRecoveryError func(string)
+	serving         atomic.Bool
+	observed        atomic.Uint64
+	minimumOffset   atomic.Uint64
+	draining        atomic.Bool
 }
 
 func (s *proposalServer) readiness(ready bool) {
 	s.ready = ready
+	s.serving.Store(ready)
 	if s.setReady != nil {
 		s.setReady(ready)
 	}
+}
+
+func (s *proposalServer) quiesce(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.readiness(false)
+	return s.engineReady(ctx, false)
 }
 
 func (s *proposalServer) unavailable() {
@@ -51,7 +66,12 @@ func (s *proposalServer) Propose(ctx context.Context, in *replv1.ProposeRequest)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.ready {
+	if !s.ready || s.draining.Load() {
+		if s.raft != nil {
+			s.raft.mu.Lock()
+			defer s.raft.mu.Unlock()
+			return nil, s.raft.rejectBeforeAppendLocked("engine is unavailable for proposals")
+		}
 		return nil, status.Error(codes.Unavailable, "engine recovery is in progress")
 	}
 	if err := ctx.Err(); err != nil {
@@ -91,6 +111,9 @@ func (s *proposalServer) recover(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return status.FromContextError(err).Err()
 	}
+	if s.draining.Load() {
+		return nil
+	}
 	if s.ready {
 		if s.raft != nil {
 			_, committed := s.raft.committed()
@@ -115,8 +138,12 @@ func (s *proposalServer) recover(ctx context.Context) error {
 	if s.raft != nil {
 		_, committed := s.raft.committed()
 		s.appliedOffset = state.Offset
+		s.observed.Store(state.Offset)
 		if _, err := s.applyThrough(ctx, committed); err != nil {
 			return err
+		}
+		if s.appliedOffset < s.minimumOffset.Load() {
+			return fmt.Errorf("applied offset %d is below the rollout boundary %d", s.appliedOffset, s.minimumOffset.Load())
 		}
 	} else {
 		if err := s.wal.Replay(state.Offset, func(offset uint64, payload []byte) error {
@@ -130,6 +157,9 @@ func (s *proposalServer) recover(ctx context.Context) error {
 		return err
 	}
 	s.readiness(true)
+	if s.onRecovered != nil {
+		s.onRecovered()
+	}
 	return nil
 }
 
@@ -158,6 +188,7 @@ func (s *proposalServer) applyThrough(ctx context.Context, through uint64) ([]by
 			return nil, err
 		}
 		s.appliedOffset = entry.Offset
+		s.observed.Store(s.appliedOffset)
 	}
 	return result, nil
 }
@@ -197,9 +228,15 @@ func (s *proposalServer) recoverEngine(ctx context.Context, logger *slog.Logger)
 		if err != nil && err.Error() != previousError {
 			logger.Warn("engine WAL recovery pending", "error", err)
 			previousError = err.Error()
+			if s.onRecoveryError != nil {
+				s.onRecoveryError(previousError)
+			}
 		} else if err == nil && previousError != "" {
 			logger.Info("engine WAL recovery completed")
 			previousError = ""
+			if s.onRecoveryError != nil {
+				s.onRecoveryError("")
+			}
 		}
 		select {
 		case <-ctx.Done():

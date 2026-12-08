@@ -44,6 +44,7 @@ type raftStatus struct {
 	VotedFor     string
 	LeaderID     string
 	CommitOffset uint64
+	HasQuorum    bool
 }
 
 // raftNode implements elections, log replication and quorum commit. All state transitions
@@ -68,6 +69,10 @@ type raftNode struct {
 	heartbeatBusy  map[string]bool
 	nextIndex      map[string]uint64
 	matchIndex     map[string]uint64
+	recentAcks     map[string]raftAck
+	maintenance    bool
+	transferring   bool
+	campaignTerm   uint64
 	commitOffset   uint64
 	changed        chan struct{}
 	commitReady    chan struct{}
@@ -132,7 +137,8 @@ func newRaftNode(id string, peers map[string]raftv1.RaftServiceClient, wal *WAL,
 func (r *raftNode) status() raftStatus {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return raftStatus{Role: r.role, Term: r.hard.Term, VotedFor: r.hard.VotedFor, LeaderID: r.leaderID, CommitOffset: r.commitOffset}
+	return raftStatus{Role: r.role, Term: r.hard.Term, VotedFor: r.hard.VotedFor, LeaderID: r.leaderID,
+		CommitOffset: r.commitOffset, HasQuorum: r.role == leader && !r.stopped && !r.transferring && r.quorumLocked(time.Now())}
 }
 
 func (r *raftNode) signalLocked() {
@@ -153,6 +159,9 @@ func (r *raftNode) roleLocked(role raftRole, leaderID string) {
 		r.logger.Info("raft role changed", "role", role, "term", r.hard.Term, "leader_id", leaderID)
 	}
 	r.role, r.leaderID = role, leaderID
+	if role != leader {
+		r.transferring = false
+	}
 	r.notifyChangedLocked()
 	if r.onLeaderChange != nil && wasLeader != (role == leader) {
 		r.onLeaderChange(role == leader)
@@ -295,8 +304,12 @@ func (r *raftNode) run(ctx context.Context) error {
 			r.mu.Unlock()
 			return nil
 		}
-		if r.role != leader && !time.Now().Before(r.electionDue) {
-			r.startElectionLocked(ctx)
+		if r.role != leader && !r.maintenance {
+			campaign := r.campaignTerm != 0 && r.campaignTerm == r.hard.Term
+			r.campaignTerm = 0
+			if campaign || !time.Now().Before(r.electionDue) {
+				r.startElectionLocked(ctx)
+			}
 		}
 		due := r.electionDue
 		if r.role == leader {
@@ -304,6 +317,8 @@ func (r *raftNode) run(ctx context.Context) error {
 				r.heartbeatsLocked(ctx)
 			}
 			due = r.heartbeatDue
+		} else if r.maintenance {
+			due = time.Now().Add(r.timing.electionMax)
 		}
 		timer.Reset(max(0, time.Until(due)))
 		r.mu.Unlock()
@@ -371,6 +386,7 @@ func (r *raftNode) becomeLeaderLocked() {
 	last, _ := r.wal.LastEntry()
 	r.nextIndex = make(map[string]uint64, len(r.peers))
 	r.matchIndex = make(map[string]uint64, len(r.peers))
+	r.recentAcks = make(map[string]raftAck, len(r.peers))
 	for id := range r.peers {
 		r.nextIndex[id] = last + 1
 	}
