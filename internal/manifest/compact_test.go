@@ -29,15 +29,15 @@ func TestCompactExampleExpansionAndPlans(t *testing.T) {
 	baseline, sample := decodeCompact(t, plain), decodeCompact(t, source)
 	require.Len(t, sample.Shards, 64)
 	require.Len(t, sample.Nodes, 21)
-	require.Len(t, sample.LocalReplicas("shard-60-c"), 4)
-	local := sample.LocalReplicas("shard-10-b")
+	require.Len(t, sample.LocalReplicas("shard-60-63-c"), 4)
+	local := sample.LocalReplicas("shard-10-19-b")
 	require.Len(t, local, 10)
 	require.Equal(t, "shard-17", local[7].Shard.ShardID)
 	require.Equal(t, uint32(17), local[7].Shard.Index)
 	require.Equal(t, "b", local[7].Column())
-	require.Equal(t, "shard-10-b:8017", local[7].Engine.ConnectAddr)
+	require.Equal(t, "shard-10-19-b:8017", local[7].Engine.ConnectAddr)
 	require.Equal(t, []string{"kv-engine", "--port", "8017", "--metrics-listen", "0.0.0.0:12017"}, local[7].Engine.Command)
-	require.Equal(t, "/var/lib/repl/shard-10-b/shard-17", local[7].DataDir)
+	require.Equal(t, "/var/lib/repl/shard-10-19-b/shard-17", local[7].DataDir)
 	yaml, err := sample.ExpandedYAML()
 	require.NoError(t, err)
 	expanded, err := Decode(bytes.NewReader(yaml))
@@ -82,6 +82,38 @@ func TestCompactExampleExpansionAndPlans(t *testing.T) {
 	require.ErrorContains(t, err, "voter placement")
 }
 
+func TestCompactNodeIDsShowShardRange(t *testing.T) {
+	const source = `version: 1
+cluster_id: demo
+engines_per_node: 3
+defaults: {listen_host: 0.0.0.0, repl_port: 7001, engine_port: 8000, restart_delay: 1s, shutdown_timeout: 5s, data_dir: "data/{shard_id}"}
+engine_profiles:
+  kv: {command: [kv-engine, --port, "{engine_port}"]}
+shard_sets:
+  - ids: {prefix: shard-, count: 5}
+    profile: kv
+    columns: {a: {}, b: {}, c: {}}
+`
+	m := decodeCompact(t, source)
+	require.Len(t, m.Nodes, 6)
+	for _, column := range []string{"a", "b", "c"} {
+		require.Len(t, m.LocalReplicas("shard-0-2-"+column), 3)
+		last := m.LocalReplicas("shard-3-4-" + column)
+		require.Len(t, last, 2)
+		require.Equal(t, "shard-4", last[1].Shard.ShardID)
+		require.Equal(t, "shard-3-4-"+column+":8004", last[1].Engine.ConnectAddr)
+	}
+
+	singleton := decodeCompact(t, strings.Replace(source, "count: 5", "count: 4", 1))
+	require.Len(t, singleton.LocalReplicas("shard-3-b"), 1)
+
+	_, err := Decode(strings.NewReader(source + `  - ids: [shard-0-2]
+    profile: kv
+    columns: {a: {}}
+`))
+	require.ErrorContains(t, err, `node ID "shard-0-2-a" conflicts between`)
+}
+
 func TestCompactManualPlacementMatchesLegacy(t *testing.T) {
 	m := decodeCompact(t, `version: 1
 cluster_id: demo
@@ -121,7 +153,7 @@ engine_profiles:
   column: {command: [/bin/column, "{shard_id}"]}
   custom: {command: [/bin/custom, "{listen_host}"]}
 nodes:
-  a-098-x: {connect_host: "::1", profile_overrides: {base: node, node: custom}, restart_delay: 2s}
+  a-098-099-x: {connect_host: "::1", profile_overrides: {base: node, node: custom}, restart_delay: 2s}
   idle: {}
 shard_sets:
   - ids: {prefix: a-, first: 98, count: 4}
@@ -138,14 +170,17 @@ func TestCompactPlacementStableAcrossSetsAndColumns(t *testing.T) {
 	require.Equal(t, "a-098", m.Shards[0].ID)
 	require.Equal(t, "a-101", m.Shards[3].ID)
 	require.Equal(t, "aa", m.Shards[4].ID)
-	local := m.LocalReplicas("a-098-x")
-	require.Equal(t, []string{"/bin/node", "a-098-x"}, local[0].Engine.Command)
+	local := m.LocalReplicas("a-098-099-x")
+	require.Equal(t, []string{"/bin/node", "a-098-099-x"}, local[0].Engine.Command)
 	require.Equal(t, "[::1]:8000", local[0].Engine.ConnectAddr)
 	require.Equal(t, 2*time.Second, local[0].Engine.RestartDelay.Duration)
 	require.Equal(t, 5*time.Second, local[0].Engine.ShutdownTimeout.Duration)
-	require.Equal(t, []string{"/bin/column", "aa"}, m.LocalReplicas("aa-x")[0].Engine.Command)
-	require.Equal(t, []string{"/bin/custom", "::1"}, m.LocalReplicas("aa-x")[1].Engine.Command)
+	require.Equal(t, []string{"/bin/column", "aa"}, m.LocalReplicas("aa-b-x")[0].Engine.Command)
+	require.Equal(t, []string{"/bin/custom", "::1"}, m.LocalReplicas("aa-b-x")[1].Engine.Command)
 	require.Empty(t, m.LocalReplicas("idle"))
+
+	listed := decodeCompact(t, strings.Replace(compactSets, "{prefix: a-, first: 98, count: 4}", "[a-101, a-098, a-100, a-099]", 1))
+	require.Equal(t, m.Revision(), listed.Revision())
 
 	prefix, sets, _ := strings.Cut(compactSets, "shard_sets:\n")
 	first, second, _ := strings.Cut(sets, "  - ids: [b, aa]")
@@ -176,7 +211,7 @@ func TestCompactValidation(t *testing.T) {
 		{"profile_overrides: {base: node, node: custom}", "profile_overrides: {base: missing}", "unknown engine profile"},
 		{"b: {profile: custom}", "bb: {profile: custom}", "does not reference a shard"},
 		{"ids: [b, aa]", "ids: [a-098, aa]", "duplicate shard ID"},
-		{"ids: [b, aa]", "ids: [b, aa]\n    placement: {voters: [a-098-x, x]}", "conflicts between"},
+		{"ids: [b, aa]", "ids: [b, aa]\n    placement: {voters: [a-098-099-x, x]}", "conflicts between"},
 	} {
 		t.Run(tc.want, func(t *testing.T) {
 			_, err := Decode(strings.NewReader(strings.Replace(compactSets, tc.from, tc.to, 1)))

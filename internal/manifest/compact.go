@@ -321,9 +321,10 @@ func (c compactManifest) place() (map[string][]compactReplica, map[string]string
 			return nil, nil, fmt.Errorf("%s: engines_per_node is required for automatic placement", path)
 		}
 		for group := range slices.Chunk(ids, int(*c.EnginesPerNode)) {
+			first, last := group[0], group[len(group)-1]
 			for _, column := range columns {
-				node := group[0] + "-" + column
-				source := fmt.Sprintf("%s (first shard %q, column %q)", path, group[0], column)
+				node := generatedNodeID(first, last, column)
+				source := fmt.Sprintf("%s (shards %q through %q, column %q)", path, first, last, column)
 				if previous, exists := assigned[node]; exists {
 					return nil, nil, fmt.Errorf("node ID %q conflicts between %s and %s", node, previous, source)
 				}
@@ -335,6 +336,18 @@ func (c compactManifest) place() (map[string][]compactReplica, map[string]string
 		}
 	}
 	return placements, assigned, nil
+}
+
+func generatedNodeID(first, last, column string) string {
+	if first == last {
+		return first + "-" + column
+	}
+	prefix := strings.TrimRight(first, "0123456789")
+	lastPrefix := strings.TrimRight(last, "0123456789")
+	if first != prefix && last != lastPrefix && prefix == lastPrefix {
+		last = last[len(prefix):]
+	}
+	return first + "-" + last + "-" + column
 }
 
 func (c compactManifest) columns(path string, set shardSet, ids []string) ([]string, error) {

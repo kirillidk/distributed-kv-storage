@@ -13,11 +13,12 @@
 | `engine_profiles.<name>.command` | Executable followed by its arguments. |
 | `shard_sets[].ids` | Shard names or a range with `prefix`, `count` and optional `first` (default `0`). |
 | `shard_sets[].profile` | Base engine profile for the set. |
-| `shard_sets[].columns` | Replica columns. A generated node ID combines its group's first shard ID and column name with a hyphen. |
+| `shard_sets[].columns` | Replica columns. A generated node ID shows the first and last shard of its group and the column, such as `shard-10-19-b`. |
 | `shard_sets[].columns.<name>.profile` | Engine profile for the column. |
 | `shard_sets[].columns.<name>.replica_overrides.<shard_id>.profile` | Engine profile for one replica. |
 | `shard_sets[].placement.voters` | Manual placement by voter node IDs, which also serve as column names. |
 
+Both numbered shard IDs share one prefix when possible. A group with one shard yields an ID such as `shard-10-b`.
 Profile priority runs from replica to column to node override to shard set.
 
 ### Settings in `defaults` or `nodes.<id>`
