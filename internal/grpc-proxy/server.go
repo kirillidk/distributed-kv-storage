@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"sync"
 	"sync/atomic"
 
 	kvv1 "github.com/kirillidk/distributed-kv-storage/api/gen/go/kv/v1"
@@ -15,12 +16,14 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/status"
 )
 
 type replica struct {
 	nodeID string
 	engine kvv1.KVServiceClient
+	leader *atomic.Bool
 }
 
 type shard struct {
@@ -33,8 +36,10 @@ type shard struct {
 
 type server struct {
 	kvv1.UnimplementedKVServiceServer
-	shards []*shard
-	conns  []*grpc.ClientConn
+	shards      []*shard
+	conns       []*grpc.ClientConn
+	stopWatches context.CancelFunc
+	watches     sync.WaitGroup
 }
 
 func NewServer(manifestPath string) (*server, error) {
@@ -43,7 +48,17 @@ func NewServer(manifestPath string) (*server, error) {
 		return nil, err
 	}
 
-	s := &server{shards: make([]*shard, 0, len(cfg.Shards))}
+	watchCtx, stop := context.WithCancel(context.Background())
+	s := &server{shards: make([]*shard, 0, len(cfg.Shards)), stopWatches: stop}
+	repls := make(map[string]healthpb.HealthClient, len(cfg.Nodes))
+	for _, node := range cfg.Nodes {
+		conn, err := grpc.NewClient(node.Repl.ConnectAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err != nil {
+			return nil, errors.Join(err, s.Close())
+		}
+		s.conns = append(s.conns, conn)
+		repls[node.ID] = healthpb.NewHealthClient(conn)
+	}
 	for _, placement := range cfg.SortedShards() {
 		state := &shard{replicas: make([]replica, 0, len(placement.Replicas))}
 		state.writer.Store(-1)
@@ -58,9 +73,14 @@ func NewServer(manifestPath string) (*server, error) {
 				return nil, errors.Join(fmt.Errorf("connect to engine on node %q in shard %q: %w", member.NodeID, placement.ID, err), s.Close())
 			}
 			s.conns = append(s.conns, conn)
+			serving := new(atomic.Bool)
 			state.replicas = append(state.replicas, replica{
 				nodeID: member.NodeID,
 				engine: kvv1.NewKVServiceClient(conn),
+				leader: serving,
+			})
+			s.watches.Go(func() {
+				watchLeader(watchCtx, repls[member.NodeID], placement.ID, serving)
 			})
 		}
 		s.shards = append(s.shards, state)
@@ -69,10 +89,14 @@ func NewServer(manifestPath string) (*server, error) {
 }
 
 func (s *server) Close() error {
+	if s.stopWatches != nil {
+		s.stopWatches()
+	}
 	var err error
 	for _, conn := range s.conns {
 		err = errors.Join(err, conn.Close())
 	}
+	s.watches.Wait()
 	return err
 }
 
@@ -80,9 +104,15 @@ func (s *server) shardFor(key []byte) *shard {
 	return s.shards[sharding.ForKey(key, uint32(len(s.shards)))]
 }
 
-func (s *server) getNodeForRead(key []byte) kvv1.KVServiceClient {
-	state := s.shardFor(key)
-	return state.replicas[rand.IntN(len(state.replicas))].engine
+func read[T any](sh *shard, call func(kvv1.KVServiceClient) (T, error)) (response T, err error) {
+	start := rand.IntN(len(sh.replicas))
+	for i := range sh.replicas {
+		response, err = call(sh.replicas[(start+i)%len(sh.replicas)].engine)
+		if status.Code(err) != codes.Unavailable {
+			break
+		}
+	}
+	return response, err
 }
 
 func (sh *shard) indexOf(nodeID string) int32 {
@@ -130,6 +160,9 @@ func (sh *shard) observeWrite(cached, contacted int32, err error) int32 {
 func write[T any](sh *shard, call func(kvv1.KVServiceClient) (T, error)) (T, error) {
 	cached := sh.writer.Load()
 	index := cached
+	if observed := sh.observedLeader(); observed >= 0 {
+		index = observed
+	}
 	if index < 0 {
 		index = int32((sh.nextReplica.Add(1) - 1) % uint64(len(sh.replicas)))
 	}
@@ -149,11 +182,15 @@ func (s *server) Set(ctx context.Context, in *kvv1.SetRequest) (*kvv1.SetRespons
 }
 
 func (s *server) Get(ctx context.Context, in *kvv1.GetRequest) (*kvv1.GetResponse, error) {
-	return s.getNodeForRead(in.Key).Get(ctx, in)
+	return read(s.shardFor(in.Key), func(client kvv1.KVServiceClient) (*kvv1.GetResponse, error) {
+		return client.Get(ctx, in)
+	})
 }
 
 func (s *server) GetExpireTime(ctx context.Context, in *kvv1.GetExpireTimeRequest) (*kvv1.GetExpireTimeResponse, error) {
-	return s.getNodeForRead(in.Key).GetExpireTime(ctx, in)
+	return read(s.shardFor(in.Key), func(client kvv1.KVServiceClient) (*kvv1.GetExpireTimeResponse, error) {
+		return client.GetExpireTime(ctx, in)
+	})
 }
 
 func (s *server) Add(ctx context.Context, in *kvv1.AddRequest) (*kvv1.AddResponse, error) {
