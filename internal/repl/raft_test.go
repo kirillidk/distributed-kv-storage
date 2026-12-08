@@ -17,6 +17,7 @@ import (
 )
 
 type raftClientStub struct {
+	raftv1.RaftServiceClient
 	vote   func(context.Context, *raftv1.RequestVoteRequest) (*raftv1.RequestVoteResponse, error)
 	append func(context.Context, *raftv1.AppendEntriesRequest) (*raftv1.AppendEntriesResponse, error)
 }

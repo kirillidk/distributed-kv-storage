@@ -141,6 +141,12 @@ func (c *cluster) proveDurability(ctx context.Context) error {
 
 		results[i] = proofResult{Shard: group.ID, Key: key, Value: value}
 	}
+	// Let the leader disseminate the commit boundary to its followers before
+	// stopping the whole cluster. Every possible new leader can then replay
+	// the control record without waiting for a proposal in the next term.
+	if err := c.waitForRecovery(ctx, results, nil, proofIdleTimeout); err != nil {
+		return fmt.Errorf("применение контрольных записей перед остановкой: %w", err)
+	}
 	// Engine offsets measure applied payload bytes, independently of WAL framing.
 	// Capture the largest applied offset per shard before the cold restart.
 	targets := make(map[string]uint64, len(c.shards))

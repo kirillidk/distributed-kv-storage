@@ -41,6 +41,7 @@ func main() {
 	}()
 
 	srv := server.New(cfg.Listen, col, cfg.Components, cfg.CheckTimeout, cfg.PrometheusURL)
+	srv.ServeManifestStatus(cfg.ClusterID, cfg.CoordinatorID)
 
 	errCh := make(chan error, 1)
 	go func() {

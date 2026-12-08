@@ -9,7 +9,7 @@ import (
 )
 
 func TestLoadManifest(t *testing.T) {
-	manifestPath := filepath.Join("..", "..", "..", "examples", "single-node", "cluster.yaml")
+	manifestPath := filepath.Join("..", "..", "manifest", "testdata", "single-node.yaml")
 	cfg, err := LoadArgs([]string{
 		"--manifest", manifestPath,
 		"--listen", "0.0.0.0:8080",
@@ -53,8 +53,8 @@ func TestLoadErrors(t *testing.T) {
 	}{
 		{name: "invalid poll interval", args: []string{"--poll-interval", "0s"}, want: "poll-interval must be positive"},
 		{name: "unexpected argument", args: []string{"extra"}, want: "unexpected arguments"},
-		{name: "unknown manifest field", args: []string{"--manifest", writeManifest(t, "nodes: []\nunknown: true\n")}, want: "field unknown not found"},
-		{name: "empty nodes", args: []string{"--manifest", writeManifest(t, "version: 1\ncluster_id: test\nnodes: []\n")}, want: "manifest contains no nodes"},
+		{name: "unknown manifest field", args: []string{"--manifest", writeManifest(t, "nodes: []\nshards: []\nunknown: true\n")}, want: "field unknown not found"},
+		{name: "empty nodes", args: []string{"--manifest", writeManifest(t, "version: 1\ncluster_id: test\nnodes: []\nshards: []\n")}, want: "manifest contains no nodes"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -67,7 +67,7 @@ func TestLoadErrors(t *testing.T) {
 }
 
 func TestLoadShardedManifest(t *testing.T) {
-	path := filepath.Join("..", "..", "..", "examples", "two-shards", "cluster.yaml")
+	path := filepath.Join("..", "..", "manifest", "testdata", "two-shards.yaml")
 	cfg, err := LoadArgs([]string{"--manifest", path})
 	if err != nil {
 		t.Fatal(err)

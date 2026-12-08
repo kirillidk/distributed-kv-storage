@@ -201,6 +201,7 @@ func (r *raftNode) heartbeatsLocked(ctx context.Context) {
 				return
 			}
 			matched := request.PrevLogIndex + uint64(len(request.Entries))
+			r.recentAcks[id] = raftAck{at: time.Now(), commitIndex: min(request.LeaderCommit, matched)}
 			r.matchIndex[id] = max(r.matchIndex[id], matched)
 			r.nextIndex[id] = r.matchIndex[id] + 1
 			if err := r.advanceCommitLocked(); err != nil {
@@ -222,17 +223,8 @@ func (r *raftNode) appendProposal(ctx context.Context, payload []byte) (uint64, 
 	if err := r.availableLocked(ctx); err != nil {
 		return 0, err
 	}
-	if r.role != leader {
-		rejected := status.New(codes.Unavailable, "local repl is not the Raft leader")
-		if r.leaderID != "" {
-			hinted, err := rejected.WithDetails(&replv1.LeaderHint{
-				LeaderId: r.leaderID, RejectedBeforeAppend: true,
-			})
-			if err == nil {
-				rejected = hinted
-			}
-		}
-		return 0, rejected.Err()
+	if r.role != leader || r.transferring {
+		return 0, r.rejectBeforeAppendLocked("local repl cannot accept Raft proposals")
 	}
 	if len(payload) == 0 {
 		return 0, status.Error(codes.InvalidArgument, "empty payload")
@@ -267,4 +259,16 @@ func (r *raftNode) appendProposal(ctx context.Context, payload []byte) (uint64, 
 		}
 		r.mu.Lock()
 	}
+}
+
+func (r *raftNode) rejectBeforeAppendLocked(message string) error {
+	rejected := status.New(codes.Unavailable, message)
+	leaderID := r.leaderID
+	if r.transferring {
+		leaderID = ""
+	}
+	if hinted, err := rejected.WithDetails(&replv1.LeaderHint{LeaderId: leaderID, RejectedBeforeAppend: true}); err == nil {
+		rejected = hinted
+	}
+	return rejected.Err()
 }

@@ -79,30 +79,21 @@ errors show the gRPC status code and the session remains open.
 
 ## Cluster manifest and sharding
 
-The version 1 manifest lists each `repl` process in `nodes` and each logical
-Raft group in `shards`. Each replica assigns one engine and a private
-`data_dir` to a node. Starting a node starts all of its assigned engines.
-[Manifest fields and upgrade instructions](docs/manifest.md)
-
-The local example places the replicas as follows. [Two-shard manifest](examples/two-shards/cluster.yaml)
-
-| Shard | node-1 engine | node-2 engine | Votes needed to commit |
-| --- | --- | --- | --- |
-| shard-a | 127.0.0.1:8001 | 127.0.0.1:8011 | 2 |
-| shard-b | 127.0.0.1:8002 | | 1 |
-
-With `repl`, `kv-engine` and `kvctl` on your `PATH`, run one command per
-terminal from the repository root.
+The version 1 manifest accepts compact `shard_sets` and explicit `shards`.
+Each replica has its own engine and WAL directory. The example defines 64
+shards across 21 repl nodes, with three voting replicas per shard.
+[Example manifest](examples/cluster.yaml) · [Explicit manifest format](docs/manifest.md)
 
 ```sh
-repl --manifest examples/two-shards/cluster.yaml --node-id node-1
-repl --manifest examples/two-shards/cluster.yaml --node-id node-2
+repl manifest expand --manifest examples/cluster.yaml
+repl manifest plan --current cluster.yaml --desired next.yaml
+repl manifest apply --current cluster.yaml --desired next.yaml
 ```
 
-Connect `kvctl --address 127.0.0.1:8002` and run `set beta hello 0` followed
-by `get beta`. This also works when only node-1 is running. The key `alpha`
-belongs to shard-a. Send its writes to the elected leader's engine and read
-from either ready replica. Followers apply committed entries in the background.
+Engine profiles support updating one replica or a column across shards.
+`apply` requires the shared `REPL_MANIFEST_TOKEN` set on the repl nodes
+and in the CLI environment. Run `make demo` to start a smaller
+cluster and exercise requests through its UI.
 
 A key selects index `CRC32-IEEE(key bytes) % len(shards)` in the lexicographically
 sorted shard IDs. Reordering the manifest preserves placement. Each engine

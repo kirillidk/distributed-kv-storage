@@ -9,6 +9,9 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -21,12 +24,21 @@ import (
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 )
 
-// Run serves one gRPC address for the node and supervises every local replica.
-func Run(ctx context.Context, topology *manifest.Manifest, nodeID string, logger *slog.Logger) error {
-	return runOnListener(ctx, topology, nodeID, logger, nil)
+// Run serves one gRPC address and restores the node's accepted manifest state.
+func Run(ctx context.Context, topology *manifest.Manifest, nodeID, stateDir, token string, logger *slog.Logger) error {
+	state, err := openManifestState(stateDir, topology, nodeID)
+	if err != nil {
+		return err
+	}
+	defer state.lock.Close()
+	return runNode(ctx, topology, nodeID, logger, nil, state, token)
 }
 
-func runOnListener(ctx context.Context, topology *manifest.Manifest, nodeID string, logger *slog.Logger, listener net.Listener) (runErr error) {
+func runOnListener(ctx context.Context, topology *manifest.Manifest, nodeID string, logger *slog.Logger, listener net.Listener) error {
+	return runNode(ctx, topology, nodeID, logger, listener, nil, "")
+}
+
+func runNode(ctx context.Context, topology *manifest.Manifest, nodeID string, logger *slog.Logger, listener net.Listener, state *manifestState, token string) (runErr error) {
 	if listener != nil {
 		defer listener.Close()
 	}
@@ -88,22 +100,33 @@ func runOnListener(ctx context.Context, topology *manifest.Manifest, nodeID stri
 			replAddr:     node.Repl.ConnectAddr,
 			logger:       logger.With("shard_id", id),
 			engineLogger: slog.New(engineHandler).With("node_id", nodeID, "shard_id", id),
+			control:      engineControl{want: engineSettings{Engine: placement.Engine}, wake: make(chan struct{}, 1)},
+		}
+		if state != nil {
+			replica.manifestState = state
+			replica.guardPath = filepath.Join(placement.DataDir, "wal.engine.lock")
+			replica.control.want = state.data.Engines[id]
 		}
 		if err := replica.open(peerConns); err != nil {
 			return fmt.Errorf("open replica of shard %q: %w", id, err)
+		}
+		if replica.control.want.Updating && len(replica.raft.peers) > 0 {
+			replica.raft.maintenance = true
 		}
 		defer func() { runErr = errors.Join(runErr, replica.close()) }()
 		replica.registerHealth(healthServer, len(local) == 1)
 		services.replicas[id] = replica
 	}
+	nodeCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	admin := &replAdminServer{logs: logs, updates: newManifestAdmin(nodeCtx, topology, nodeID, token, state, services, logger)}
 	server := grpc.NewServer(grpc.MaxRecvMsgSize(maxRaftMessageSize))
-	replv1.RegisterReplAdminServiceServer(server, &replAdminServer{logs: logs})
+	replv1.RegisterReplAdminServiceServer(server, admin)
 	replv1.RegisterReplServiceServer(server, services)
 	raftv1.RegisterRaftServiceServer(server, services)
 	healthpb.RegisterHealthServer(server, healthServer)
 	serveDone := make(chan error, 1)
 	go func() { serveDone <- server.Serve(listener) }()
-	nodeCtx, stop := context.WithCancel(ctx)
 	replicaErrors := make(chan error, len(local))
 	var workers sync.WaitGroup
 	for _, replica := range services.replicas {
@@ -115,6 +138,7 @@ func runOnListener(ctx context.Context, topology *manifest.Manifest, nodeID stri
 	}
 	healthServer.SetServingStatus("", healthpb.HealthCheckResponse_SERVING)
 	logger.Info("repl health serving", "address", listener.Addr().String())
+	admin.updates.resume()
 	active := len(local)
 	var failedReplicas error
 	for {
@@ -142,101 +166,127 @@ func runOnListener(ctx context.Context, topology *manifest.Manifest, nodeID stri
 	timer := time.AfterFunc(250*time.Millisecond, server.Stop)
 	server.GracefulStop()
 	timer.Stop()
+	admin.updates.workers.Wait()
 	return runErr
 }
 
 func (r *replicaRuntime) supervise(ctx context.Context) {
-	engine, proposals := r.placement.Engine, r.proposals
-	logger, engineLogger := r.logger, r.engineLogger
 	for ctx.Err() == nil {
-		proposals.unavailable()
-		cmd := exec.Command(engine.Command[0], engine.Command[1:]...)
-		shard := r.placement.Shard
-		cmd.Env = append(os.Environ(),
-			"REPL_CONNECT_ADDR="+r.replAddr,
-			"KV_CLUSTER_ID="+shard.ClusterID,
-			"KV_SHARD_ID="+shard.ShardID,
-			fmt.Sprintf("KV_SHARD_INDEX=%d", shard.Index),
-			fmt.Sprintf("KV_SHARD_COUNT=%d", shard.Count),
-		)
-		stdout := &engineLogWriter{logger: engineLogger, stream: "stdout"}
-		stderr := &engineLogWriter{logger: engineLogger, stream: "stderr"}
-		cmd.Stdout = stdout
-		cmd.Stderr = stderr
-		cmd.WaitDelay = time.Second
-
-		if err := cmd.Start(); err != nil {
-			logger.Error("engine failed to start", "command", engine.Command, "error", err)
-		} else {
-			logger.Info("engine started", "pid", cmd.Process.Pid, "command", engine.Command)
-			waitCh := make(chan error, 1)
-			go func() { waitCh <- cmd.Wait() }()
-
-			healthCtx, stopHealth := context.WithCancel(ctx)
-			healthDone := make(chan struct{})
-			go func() {
-				monitorHealth(healthCtx, engine.ConnectAddr, logger)
-				close(healthDone)
-			}()
-			recoveryDone := make(chan struct{})
-			go func() {
-				defer close(recoveryDone)
-				proposals.recoverEngine(healthCtx, logger)
-			}()
-
-			select {
-			case err := <-waitCh:
-				stopHealth()
-				<-healthDone
-				<-recoveryDone
-				proposals.unavailable()
-				stdout.close()
-				stderr.close()
-				logEngineExit(logger, cmd.Process.Pid, err)
-			case <-ctx.Done():
-				stopHealth()
-				shutdownEngine(cmd, waitCh, engine.ShutdownTimeout.Duration, logger)
-				<-healthDone
-				<-recoveryDone
-				proposals.unavailable()
-				stdout.close()
-				stderr.close()
-				return
-			}
+		r.proposals.unavailable()
+		r.proposals.observed.Store(0)
+		r.control.mu.Lock()
+		settings := r.control.want
+		r.proposals.draining.Store(false)
+		r.proposals.minimumOffset.Store(settings.RecoveryOffset)
+		r.control.mu.Unlock()
+		if r.runEngine(ctx, settings.Engine) {
+			continue
 		}
-
 		if ctx.Err() != nil {
 			return
 		}
-		logger.Info("engine restart scheduled", "delay", engine.RestartDelay.Duration)
-		timer := time.NewTimer(engine.RestartDelay.Duration)
+		r.waitToRestart(ctx, settings.Engine.Command)
+	}
+}
+
+func (r *replicaRuntime) waitToRestart(ctx context.Context, command []string) {
+	delay := r.engineSettings().Engine.RestartDelay.Duration
+	r.logger.Info("engine restart scheduled", "delay", delay)
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	for slices.Equal(command, r.engineSettings().Engine.Command) {
 		select {
 		case <-ctx.Done():
-			timer.Stop()
 			return
 		case <-timer.C:
+			return
+		case <-r.control.wake:
 		}
 	}
 }
 
-func shutdownEngine(cmd *exec.Cmd, waitCh <-chan error, timeout time.Duration, logger *slog.Logger) {
-	pid := cmd.Process.Pid
+// runEngine returns true for a planned replacement, which can start immediately.
+func (r *replicaRuntime) runEngine(ctx context.Context, engine manifest.Engine) bool {
+	cmd := exec.Command(engine.Command[0], engine.Command[1:]...)
+	shard := r.placement.Shard
+	env := slices.DeleteFunc(os.Environ(), func(s string) bool { return strings.HasPrefix(s, ManifestTokenEnv+"=") })
+	cmd.Env = append(env,
+		"REPL_CONNECT_ADDR="+r.replAddr,
+		"KV_CLUSTER_ID="+shard.ClusterID,
+		"KV_SHARD_ID="+shard.ShardID,
+		fmt.Sprintf("KV_SHARD_INDEX=%d", shard.Index),
+		fmt.Sprintf("KV_SHARD_COUNT=%d", shard.Count),
+	)
+	stdout := &engineLogWriter{logger: r.engineLogger, stream: "stdout"}
+	stderr := &engineLogWriter{logger: r.engineLogger, stream: "stderr"}
+	defer stdout.close()
+	defer stderr.close()
+	cmd.Stdout, cmd.Stderr, cmd.WaitDelay = stdout, stderr, time.Second
+
+	process, err := startEngine(ctx, cmd, r.guardPath)
+	if err != nil {
+		r.recordProcess(nil, 0, err)
+		r.logger.Error("engine failed to start", "command", engine.Command, "error", err)
+		return false
+	}
+	r.recordProcess(engine.Command, process.pid, nil)
+	r.logger.Info("engine started", "pid", process.pid, "command", engine.Command)
+
+	healthCtx, stopHealth := context.WithCancel(ctx)
+	var engineWorkers sync.WaitGroup
+	engineWorkers.Go(func() { monitorHealth(healthCtx, engine.ConnectAddr, r.logger) })
+	engineWorkers.Go(func() { r.proposals.recoverEngine(healthCtx, r.logger) })
+	defer func() {
+		stopHealth()
+		engineWorkers.Wait()
+		r.proposals.unavailable()
+	}()
+
+	for {
+		select {
+		case err := <-process.wait:
+			r.recordProcess(nil, 0, processExitError(err))
+			logEngineExit(r.logger, process.pid, err)
+			return false
+		case <-ctx.Done():
+			stopHealth()
+			shutdownEngine(process, r.engineSettings().Engine.ShutdownTimeout.Duration, r.logger)
+			r.recordProcess(nil, 0, nil)
+			return false
+		case <-r.control.wake:
+			target := r.engineSettings().Engine
+			if slices.Equal(target.Command, engine.Command) {
+				continue
+			}
+			stopHealth()
+			if err := r.proposals.quiesce(ctx); err != nil {
+				r.logger.Warn("could not confirm engine drain before shutdown", "error", err)
+			}
+			shutdownEngine(process, target.ShutdownTimeout.Duration, r.logger)
+			r.recordProcess(nil, 0, nil)
+			return true
+		}
+	}
+}
+
+func shutdownEngine(process *engineProcess, timeout time.Duration, logger *slog.Logger) {
+	pid := process.pid
 	logger.Info("stopping engine", "pid", pid)
-	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
+	if err := process.signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, os.ErrClosed) && !errors.Is(err, syscall.EPIPE) {
 		logger.Warn("send SIGTERM to engine", "pid", pid, "error", err)
 	}
 
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
-	case err := <-waitCh:
+	case err := <-process.wait:
 		logEngineExit(logger, pid, err)
 	case <-timer.C:
 		logger.Warn("engine shutdown timed out; killing", "pid", pid, "timeout", timeout)
-		if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		if err := process.signal(os.Kill); err != nil && !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, os.ErrClosed) && !errors.Is(err, syscall.EPIPE) {
 			logger.Error("kill engine", "pid", pid, "error", err)
 		}
-		logEngineExit(logger, pid, <-waitCh)
+		logEngineExit(logger, pid, <-process.wait)
 	}
 }
 

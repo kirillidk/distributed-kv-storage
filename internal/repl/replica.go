@@ -28,6 +28,9 @@ type replicaRuntime struct {
 	engineConn           *grpc.ClientConn
 	raft                 *raftNode
 	proposals            *proposalServer
+	control              engineControl
+	manifestState        *manifestState
+	guardPath            string
 	setRaftHealth        func(bool)
 }
 
@@ -79,6 +82,8 @@ func (r *replicaRuntime) open(peerConns map[string]*grpc.ClientConn) (err error)
 	r.raft = raft
 	r.engineConn = engineConn
 	r.proposals = &proposalServer{wal: wal, raft: raft, engine: enginev1.NewEngineServiceClient(engineConn)}
+	r.proposals.onRecovered = r.engineRecovered
+	r.proposals.onRecoveryError = r.engineRecoveryError
 	return nil
 }
 
@@ -184,4 +189,12 @@ func (s *replicaServices) AppendEntries(ctx context.Context, in *raftv1.AppendEn
 		return nil, err
 	}
 	return group.raft.AppendEntries(ctx, in)
+}
+
+func (s *replicaServices) TimeoutNow(ctx context.Context, in *raftv1.TimeoutNowRequest) (*raftv1.TimeoutNowResponse, error) {
+	group, err := s.lookup(in.GetClusterId(), in.GetShardId())
+	if err != nil {
+		return nil, err
+	}
+	return group.raft.TimeoutNow(ctx, in)
 }

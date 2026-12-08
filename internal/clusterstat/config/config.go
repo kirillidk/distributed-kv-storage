@@ -26,6 +26,8 @@ type Component struct {
 
 type Config struct {
 	ManifestPath  string
+	ClusterID     string
+	CoordinatorID string
 	Listen        string
 	PollInterval  time.Duration
 	CheckTimeout  time.Duration
@@ -64,6 +66,7 @@ func LoadArgs(args []string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	cfg.ClusterID, cfg.CoordinatorID = topology.ClusterID, topology.Coordinator()
 	for _, node := range topology.Nodes {
 		cfg.Components = append(cfg.Components, Component{NodeID: node.ID, Type: TypeRepl, Address: node.Repl.ConnectAddr})
 	}
