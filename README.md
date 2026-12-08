@@ -92,8 +92,8 @@ repl manifest apply --current cluster.yaml --desired next.yaml
 
 Engine profiles support updating one replica or a column across shards.
 `apply` requires the shared `REPL_MANIFEST_TOKEN` set on the repl nodes
-and in the CLI environment. The local interactive demo starts a smaller
-cluster and exercises requests through its UI. [Local demo](demo.md)
+and in the CLI environment. Run `make demo` to start a smaller
+cluster and exercise requests through its UI.
 
 A key selects index `CRC32-IEEE(key bytes) % len(shards)` in the lexicographically
 sorted shard IDs. Reordering the manifest preserves placement. Each engine
