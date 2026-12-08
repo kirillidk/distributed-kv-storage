@@ -59,7 +59,7 @@ func TestNodeSupervisesIndependentShardReplicas(t *testing.T) {
 	dir := t.TempDir()
 	replBin := buildTestBinary(t, dir, "repl")
 	engineBin := buildTestBinary(t, dir, "kv-engine")
-	m, err := manifest.Load(filepath.Join("..", "..", "examples", "two-shards", "cluster.yaml"))
+	m, err := manifest.Load(filepath.Join("..", "manifest", "testdata", "two-shards.yaml"))
 	require.NoError(t, err)
 	ports := make(map[string][]net.Listener)
 	reserve := func(node string) string {

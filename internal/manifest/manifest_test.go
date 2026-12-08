@@ -12,7 +12,7 @@ import (
 )
 
 func TestLocalReplicas(t *testing.T) {
-	m, err := Load(filepath.Join("..", "..", "examples", "two-shards", "cluster.yaml"))
+	m, err := Load(filepath.Join("testdata", "two-shards.yaml"))
 	require.NoError(t, err)
 	first := m.LocalReplicas("node-1")
 	require.Len(t, first, 2)
@@ -66,7 +66,7 @@ func TestInvalidPlacement(t *testing.T) {
 		{"must be positive", func(m *Manifest) { m.Shards[0].Replicas[0].Engine.ShutdownTimeout.Duration = 0 }},
 	} {
 		t.Run(tc.want, func(t *testing.T) {
-			m, err := Load(filepath.Join("..", "..", "examples", "two-shards", "cluster.yaml"))
+			m, err := Load(filepath.Join("testdata", "two-shards.yaml"))
 			require.NoError(t, err)
 			tc.change(m)
 			require.ErrorContains(t, m.Validate(), tc.want)
@@ -75,7 +75,7 @@ func TestInvalidPlacement(t *testing.T) {
 }
 
 func TestManifestDecoding(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "examples", "single-node", "cluster.yaml"))
+	data, err := os.ReadFile(filepath.Join("testdata", "single-node.yaml"))
 	require.NoError(t, err)
 	path := filepath.Join(t.TempDir(), "cluster.yaml")
 	_, err = Load(path)

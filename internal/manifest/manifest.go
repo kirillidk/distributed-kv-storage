@@ -2,6 +2,7 @@
 package manifest
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
@@ -52,9 +53,14 @@ type Shard struct {
 }
 
 type Replica struct {
-	NodeID  string `yaml:"node_id"`
-	DataDir string `yaml:"data_dir"`
-	Engine  Engine `yaml:"engine"`
+	NodeID   string `yaml:"node_id"`
+	ColumnID string `yaml:"column_id,omitempty"`
+	DataDir  string `yaml:"data_dir"`
+	Engine   Engine `yaml:"engine"`
+}
+
+func (r Replica) Column() string {
+	return cmp.Or(r.ColumnID, r.NodeID)
 }
 
 type Engine struct {
@@ -93,31 +99,89 @@ func Load(path string) (*Manifest, error) {
 	}
 	defer file.Close()
 
-	decoder := yaml.NewDecoder(file)
-	decoder.KnownFields(true)
-
-	var manifest Manifest
-	if err := decoder.Decode(&manifest); err != nil {
+	m, err := Decode(file)
+	if err != nil {
 		return nil, fmt.Errorf("parse manifest %q: %w", path, err)
+	}
+	return m, nil
+}
+
+// Decode resolves either version 1 form to the explicit manifest used by services.
+func Decode(reader io.Reader) (*Manifest, error) {
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return nil, err
+	}
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	var doc yaml.Node
+	if err := decoder.Decode(&doc); err != nil {
+		return nil, err
 	}
 	var extra yaml.Node
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
 		if err == nil {
-			return nil, fmt.Errorf("parse manifest %q: multiple YAML documents are not supported", path)
+			return nil, errors.New("multiple YAML documents are not supported")
 		}
-		return nil, fmt.Errorf("parse manifest %q: %w", path, err)
+		return nil, err
 	}
-	if err := manifest.Validate(); err != nil {
-		return nil, fmt.Errorf("validate manifest %q: %w", path, err)
+	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+		return nil, errors.New("expected a YAML mapping")
 	}
-	return &manifest, nil
+	var explicit, compact bool
+	fields := doc.Content[0].Content
+	for i := 0; i < len(fields); i += 2 {
+		switch fields[i].Value {
+		case "shards":
+			explicit = true
+		case "shard_sets":
+			compact = true
+		case "cluster_id":
+			var id yamlText
+			if err := fields[i+1].Decode(&id); err != nil {
+				return nil, fmt.Errorf("cluster_id: %w", err)
+			}
+		}
+	}
+	if explicit == compact {
+		return nil, errors.New("specify exactly one of shards and shard_sets")
+	}
+
+	decoder = yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	var m Manifest
+	if explicit {
+		if err := decoder.Decode(&m); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := validateYAMLKeys(doc.Content[0]); err != nil {
+			return nil, err
+		}
+		var spec compactManifest
+		if err := decoder.Decode(&spec); err != nil {
+			return nil, err
+		}
+		m, err = spec.expand()
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	for _, shard := range m.Shards {
+		for i := range shard.Replicas {
+			shard.Replicas[i].ColumnID = shard.Replicas[i].Column()
+		}
+	}
+	return &m, nil
 }
 
 func (m *Manifest) Validate() error {
 	if m.Version != 1 {
 		return fmt.Errorf("expected manifest version 1, got %d", m.Version)
 	}
-	if strings.TrimSpace(m.ClusterID) == "" {
+	if strings.TrimSpace(m.ClusterID) == "" || strings.ContainsRune(m.ClusterID, 0) {
 		return errors.New("cluster_id is required")
 	}
 	if len(m.Nodes) == 0 {
@@ -131,7 +195,7 @@ func (m *Manifest) Validate() error {
 	addresses := make(map[string]string)
 	for i, n := range m.Nodes {
 		label := fmt.Sprintf("nodes[%d]", i)
-		if strings.TrimSpace(n.ID) == "" {
+		if strings.TrimSpace(n.ID) == "" || strings.ContainsRune(n.ID, 0) {
 			return fmt.Errorf("%s.id is required", label)
 		}
 		if _, exists := dirs[n.ID]; exists {
@@ -147,7 +211,7 @@ func (m *Manifest) Validate() error {
 	}
 	shards := make(map[string]bool, len(m.Shards))
 	for i, shard := range m.Shards {
-		if strings.TrimSpace(shard.ID) == "" {
+		if strings.TrimSpace(shard.ID) == "" || strings.ContainsRune(shard.ID, 0) {
 			return fmt.Errorf("shards[%d].id is required", i)
 		}
 		if shards[shard.ID] {
@@ -158,6 +222,7 @@ func (m *Manifest) Validate() error {
 			return fmt.Errorf("shard %q has no replicas", shard.ID)
 		}
 		members := make(map[string]bool, len(shard.Replicas))
+		columns := make(map[string]bool, len(shard.Replicas))
 		for j, replica := range shard.Replicas {
 			label := fmt.Sprintf("shards[%d].replicas[%d]", i, j)
 			localDirs, ok := dirs[replica.NodeID]
@@ -168,7 +233,12 @@ func (m *Manifest) Validate() error {
 				return fmt.Errorf("duplicate node_id %q in shard %q", replica.NodeID, shard.ID)
 			}
 			members[replica.NodeID] = true
-			if strings.TrimSpace(replica.DataDir) == "" {
+			column := replica.Column()
+			if strings.TrimSpace(column) == "" || columns[column] {
+				return fmt.Errorf("%s.column_id must be nonempty and unique within the shard: %q", label, column)
+			}
+			columns[column] = true
+			if strings.TrimSpace(replica.DataDir) == "" || strings.ContainsRune(replica.DataDir, 0) {
 				return fmt.Errorf("%s.data_dir is required", label)
 			}
 			dir, err := filepath.Abs(replica.DataDir)
@@ -182,13 +252,25 @@ func (m *Manifest) Validate() error {
 			if err := claimAddress(addresses, label+".engine.connect_addr", replica.Engine.ConnectAddr); err != nil {
 				return err
 			}
-			if len(replica.Engine.Command) == 0 || strings.TrimSpace(replica.Engine.Command[0]) == "" {
-				return fmt.Errorf("%s.engine.command must start with an executable", label)
-			}
-			if replica.Engine.RestartDelay.Duration <= 0 || replica.Engine.ShutdownTimeout.Duration <= 0 {
-				return fmt.Errorf("%s.engine restart_delay and shutdown_timeout must be positive", label)
+			if err := replica.Engine.ValidateSettings(); err != nil {
+				return fmt.Errorf("%s.engine.%w", label, err)
 			}
 		}
+	}
+	return nil
+}
+
+func (e Engine) ValidateSettings() error {
+	if len(e.Command) == 0 || strings.TrimSpace(e.Command[0]) == "" {
+		return errors.New("command must start with an executable")
+	}
+	for _, arg := range e.Command {
+		if strings.ContainsRune(arg, 0) {
+			return errors.New("command cannot contain a NUL byte")
+		}
+	}
+	if e.RestartDelay.Duration <= 0 || e.ShutdownTimeout.Duration <= 0 {
+		return errors.New("restart_delay and shutdown_timeout must be positive")
 	}
 	return nil
 }
