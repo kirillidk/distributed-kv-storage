@@ -4,15 +4,171 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"math/rand/v2"
+	"net"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
 
 	kvv1 "github.com/kirillidk/distributed-kv-storage/api/gen/go/kv/v1"
+	"github.com/kirillidk/distributed-kv-storage/api/sharding"
+	"github.com/kirillidk/distributed-kv-storage/internal/manifest"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"gopkg.in/yaml.v3"
 )
+
+// Exercise the checked-in placement without sharing the demo's ports or WAL.
+func testManifest(t *testing.T) string {
+	t.Helper()
+	m, err := manifest.Load("../../examples/demo.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listeners []net.Listener
+	defer func() {
+		for _, l := range listeners {
+			l.Close()
+		}
+	}()
+	// Repl and engine listeners are reopened by child processes. Keep their
+	// ports outside the ephemeral pool used by metrics and outbound RPCs.
+	reserve := func() string {
+		for range 100 {
+			addr := fmt.Sprintf("127.0.0.1:%d", 10000+rand.IntN(6000))
+			l, err := net.Listen("tcp4", addr)
+			if err == nil {
+				listeners = append(listeners, l)
+				return addr
+			}
+		}
+		t.Fatal("no free local test ports")
+		return ""
+	}
+	for i := range m.Nodes {
+		addr := reserve()
+		m.Nodes[i].Repl = manifest.Repl{ListenAddr: addr, ConnectAddr: addr}
+	}
+	dir := t.TempDir()
+	for _, sh := range m.Shards {
+		for j := range sh.Replicas {
+			r := &sh.Replicas[j]
+			r.DataDir = filepath.Join(dir, r.NodeID, sh.ID)
+			r.Engine.ConnectAddr = reserve()
+			_, port, _ := net.SplitHostPort(r.Engine.ConnectAddr)
+			for k, arg := range r.Engine.Command {
+				switch arg {
+				case "--port":
+					r.Engine.Command[k+1] = port
+				case "--metrics-listen":
+					// No test client needs a fixed metrics port. Let the engine
+					// bind it after all peer proxy listeners have opened.
+					r.Engine.Command[k+1] = "127.0.0.1:0"
+				}
+			}
+		}
+	}
+	data, err := yaml.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "cluster.yaml")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestLargeDemoManifest(t *testing.T) {
+	m, err := manifest.Load("../../examples/demo-large.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Nodes) != 3*len(m.Shards) || len(m.Nodes) <= 6 {
+		t.Fatalf("unexpected large demo: %d nodes, %d shards", len(m.Nodes), len(m.Shards))
+	}
+	seen := map[string]bool{}
+	keys := loadKeys(len(m.Shards), 32)
+	for i, sh := range m.SortedShards() {
+		if len(sh.Replicas) != 3 || len(keys[i]) != 32 {
+			t.Fatalf("wrong replica or key count for %s", sh.ID)
+		}
+		for _, r := range sh.Replicas {
+			if seen[r.NodeID] {
+				t.Fatalf("node %s used twice", r.NodeID)
+			}
+			seen[r.NodeID] = true
+		}
+		for _, key := range keys[i] {
+			if sharding.ForKey([]byte(key), uint32(len(m.Shards))) != uint32(i) {
+				t.Fatalf("key %q outside %s", key, sh.ID)
+			}
+		}
+	}
+}
+
+// Exercise the network with overlapping groups without opening hundreds
+// of sockets in CI. The middle two nodes share a link across both shards.
+func TestDemoLinks(t *testing.T) {
+	c := &cluster{cancel: func() {}}
+	t.Cleanup(c.close)
+	if err := c.configure(t.TempDir(), testManifest(t)); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.links) != 5 {
+		t.Fatalf("got %d links", len(c.links))
+	}
+	c.setNetwork(0, false)
+	down := 0
+	for _, l := range c.links {
+		if l.A == 0 && l.B == 3 {
+			t.Fatal("proxy between unrelated nodes")
+		}
+		if !l.Up {
+			down++
+		}
+	}
+	if down != 2 {
+		t.Fatalf("isolation disabled %d links", down)
+	}
+}
+
+func TestSingleNodeManifest(t *testing.T) {
+	path := testManifest(t)
+	m, err := manifest.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Nodes = m.Nodes[:1]
+	m.Nodes[0].ID = "solo"
+	m.Shards = m.Shards[:1]
+	m.Shards[0].ID = "orders"
+	m.Shards[0].Replicas = m.Shards[0].Replicas[:1]
+	m.Shards[0].Replicas[0].NodeID = "solo"
+	m.Shards[0].Replicas[0].ColumnID = "west"
+	data, err := yaml.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	c := &cluster{cancel: func() {}}
+	t.Cleanup(c.close)
+	if err := c.configure(t.TempDir(), path); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.nodes) != 1 || c.nodes[0].Name != "solo" || len(c.links) != 0 ||
+		len(c.shards) != 1 || c.shardForKey("key").ID != "orders" || len(c.shards[0].Replicas) != 1 {
+		t.Fatal("configured topology differs from manifest")
+	}
+	if got := c.shards[0].Replicas[0].Column; got != "west" {
+		t.Fatalf("replica column = %q, want west", got)
+	}
+}
 
 func TestDemoFailoverAndRecovery(t *testing.T) {
 	if testing.Short() {
@@ -23,7 +179,7 @@ func TestDemoFailoverAndRecovery(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build demo processes: %s: %v", out, err)
 	}
-	c, err := newCluster(t.TempDir(), filepath.Join(bin, "repl"), filepath.Join(bin, "kv-engine"))
+	c, err := newCluster(t.TempDir(), filepath.Join(bin, "repl"), testManifest(t))
 	if err != nil {
 		t.Fatal(err)
 	}

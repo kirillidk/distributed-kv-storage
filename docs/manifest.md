@@ -6,6 +6,7 @@
 
 | Field | Meaning |
 | --- | --- |
+| `single_host` | Use a shared loopback IP and allocate ports by node and replica index. Defaults to `false`. |
 | `engines_per_node` | Maximum engines per generated node. |
 | `defaults` | Shared node settings. |
 | `nodes.<id>` | Declares a node or overrides its defaults. `connect_host` is its advertised host and defaults to the node ID. |
@@ -34,7 +35,14 @@ Profile priority runs from replica to column to node override to shard set.
 | `restart_delay` | Wait time after engine exit. |
 | `shutdown_timeout` | Grace period after SIGTERM. |
 
-Engine and metrics ports add the shard's zero-based index among all sorted shard IDs.
+By default, engine and metrics ports add the shard's zero-based index among all sorted shard IDs.
+With `single_host: true`, set `defaults.listen_host` to a loopback IP such as `127.0.0.1`.
+All nodes listen and advertise on that IP. Per-node host overrides are rejected.
+Repl ports add the zero-based index in sorted node IDs. Engine and metrics ports add
+the zero-based index across all replicas sorted by shard ID and then node ID.
+Choose non-overlapping ranges with enough free ports. Adding nodes or shards may
+renumber endpoints. See the [large local demo](../examples/demo-large.yaml).
+
 `command` supports `{node_id}`, `{shard_id}`, `{listen_host}`, `{engine_port}` and `{metrics_listen_addr}`.
 `data_dir` supports `{node_id}` and `{shard_id}`. `log_dir` supports `{node_id}`.
 

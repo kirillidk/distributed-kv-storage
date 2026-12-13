@@ -1,0 +1,25 @@
+version: 1
+single_host: true
+cluster_id: demo-large
+engines_per_node: 1
+
+defaults:
+  listen_host: 127.0.0.1
+  repl_port: 25001
+  engine_port: 26000
+  metrics_port: 28000
+  data_dir: ".demo-data/large-480/{node_id}/{shard_id}"
+  restart_delay: 1s
+  shutdown_timeout: 1s
+
+engine_profiles:
+  local:
+    command: [kv-engine, --host, "{listen_host}", --port, "{engine_port}", --metrics-listen, "{metrics_listen_addr}"]
+
+shard_sets:
+  - ids: {prefix: s, count: 160}
+    profile: local
+    columns:
+      a: {}
+      b: {}
+      c: {}

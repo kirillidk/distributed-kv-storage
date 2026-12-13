@@ -34,7 +34,7 @@ func (c *cluster) handler(host string) http.Handler {
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, _ *http.Request) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		nodes := make([]nodeState, 0, nodeCount)
+		nodes := make([]nodeState, 0, len(c.nodes))
 		for _, n := range c.nodes {
 			nodes = append(nodes, n.nodeState)
 		}
@@ -90,7 +90,7 @@ func (c *cluster) handler(host string) http.Handler {
 		case "restore":
 			err = c.restore()
 		case "start", "kill", "isolate", "reconnect":
-			if a.Index == nil || *a.Index < 0 || *a.Index >= nodeCount {
+			if a.Index == nil || *a.Index < 0 || *a.Index >= len(c.nodes) {
 				http.Error(w, "Неизвестный узел", 400)
 				return
 			}
@@ -165,12 +165,8 @@ func binary(name string) (string, error) {
 	return path, nil
 }
 
-func run(ctx context.Context, port int) error {
+func run(ctx context.Context, port int, manifestPath string) error {
 	repl, err := binary("repl")
-	if err != nil {
-		return err
-	}
-	engine, err := binary("kv-engine")
 	if err != nil {
 		return err
 	}
@@ -184,14 +180,15 @@ func run(ctx context.Context, port int) error {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	c, err := newCluster(dir, repl, engine)
+	log.Printf("Preparing cluster from manifest %s", manifestPath)
+	c, err := newCluster(dir, repl, manifestPath)
 	if err != nil {
 		return err
 	}
 	defer c.close()
 	host := l.Addr().String()
 	srv := &http.Server{Handler: c.handler(host), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second}
-	log.Printf("Демо кластера: http://%s", host)
+	log.Printf("Cluster demo at http://%s (manifest %s)", host, manifestPath)
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(l) }()
 	select {
@@ -213,10 +210,11 @@ func run(ctx context.Context, port int) error {
 
 func main() {
 	port := flag.Int("port", 8090, "local UI port")
+	manifestPath := flag.String("manifest", "examples/demo.yaml", "local cluster YAML manifest")
 	flag.Parse()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	if err := run(ctx, *port); err != nil {
+	if err := run(ctx, *port, *manifestPath); err != nil {
 		log.Fatal(err)
 	}
 }

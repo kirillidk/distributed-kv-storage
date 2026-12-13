@@ -67,7 +67,7 @@ func recoveryCluster(t *testing.T, stallAt uint64) *cluster {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close() })
-	c := &cluster{shards: []*shard{{ID: "shard-a", Replicas: []*replica{{engine: conn}}}}}
+	c := &cluster{nodes: make([]node, 1), shards: []*shard{{ID: "shard-a", Replicas: []*replica{{engine: conn}}}}}
 	c.nodes[0].Name = "node-1"
 	return c
 }

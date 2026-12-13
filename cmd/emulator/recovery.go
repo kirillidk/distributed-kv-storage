@@ -76,7 +76,7 @@ func (c *cluster) beginProof() {
 	c.busy = true
 	c.rate = 0
 	c.proof = proofState{Stage: "writing", Message: "Ожидаем завершения нагрузки и подтверждаем контрольные записи"}
-	c.log("Проверка сохранности начата")
+	c.log("Durability check started")
 	c.mu.Unlock()
 	c.workers.Go(func() {
 		ctx, cancel := context.WithCancel(c.ctx)
@@ -89,9 +89,9 @@ func (c *cluster) beginProof() {
 		defer c.mu.Unlock()
 		c.busy = false
 		if err != nil {
+			c.log("Durability check failed during stage " + c.proof.Stage)
 			c.proof.Stage = "failed"
 			c.proof.Message = "Проверка не завершена: " + err.Error()
-			c.log(c.proof.Message)
 		}
 	})
 }
@@ -170,7 +170,7 @@ func (c *cluster) proveDurability(ctx context.Context) error {
 	c.proof.Stage = "stopped"
 	c.proof.Recovery = nil
 	c.proof.Message = "Все узлы остановлены. Данные сохранены в WAL"
-	c.log("Все процессы узлов остановлены для проверки сохранности")
+	c.log("All nodes stopped for the durability check")
 	c.mu.Unlock()
 	// Keep the fully stopped cluster visible for one UI polling interval.
 	timer := time.NewTimer(time.Second)
@@ -193,8 +193,8 @@ func (c *cluster) proveDurability(ctx context.Context) error {
 
 	c.mu.Lock()
 	c.proof.Stage = "verified"
-	c.proof.Message = "Сохранность подтверждена на всех 6 репликах после остановки всех узлов"
-	c.log(c.proof.Message)
+	c.proof.Message = "Сохранность подтверждена на всех репликах после остановки всех узлов"
+	c.log("Durability verified on all replicas after a full cluster restart")
 	c.mu.Unlock()
 	return nil
 }

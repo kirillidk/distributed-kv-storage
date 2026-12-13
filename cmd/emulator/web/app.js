@@ -1,9 +1,24 @@
 "use strict";
 
 const $ = id => document.getElementById(id);
-const nodeButtons = [...document.querySelectorAll(".node")];
+const graphs = [];
+// Large manifests can have hundreds of graphs. Only paint those near the viewport.
+const visibleGraphs = new Set();
+const visibility = new IntersectionObserver(entries => {
+  for (const entry of entries) {
+    const graph = graphs[Number(entry.target.dataset.graph)];
+    if (entry.isIntersecting) {
+      visibleGraphs.add(graph);
+      drawGraph(graph);
+    } else {
+      visibleGraphs.delete(graph);
+    }
+  }
+}, {root: $("map"), rootMargin: "110px 0px"});
 const clock = new Intl.DateTimeFormat("ru-RU", {timeZone:"UTC",timeStyle:"medium"});
 const shardButtons = [];
+let large = false, allLinks = false;
+let previewIndex = -1;
 const series = [
   ["requested","#c1b1ff"],["sent","#7cc8ff"],["ok","#85edb7"],
   ["failed","#ffa397"],["skipped","#f6cc7a"]
@@ -15,18 +30,179 @@ let readVersion = 0, refreshVersion = 0;
 
 function group() { return state.shards[selectedShard]; }
 
+function majority(shard) { return Math.floor(shard.replicas.length/2)+1; }
+
 function hasQuorum(shard) {
   const members = shard.replicas.filter(r => r.ready && state.nodes[r.node].running);
-  const needed = Math.floor(shard.replicas.length/2)+1;
+  const needed = majority(shard);
   return members.some(r => 1+members.filter(peer => state.links.some(l =>
     l.up && ((l.a === r.node && l.b === peer.node) || (l.b === r.node && l.a === peer.node))
   )).length >= needed);
 }
 
-function initShards() {
+function topologyKey({nodes,shards}) {
+  return JSON.stringify([nodes.map(n => n.name),shards.map(s => [s.id,s.replicas.map(r => [r.node,r.column])])]);
+}
+
+function selectShard(index) {
+  const followSample = large && !watchedKey && $("key").value === group().key;
+  selectedShard = index;
+  if (followSample && $("key").value !== group().key) $("sample-key").onclick();
+  if (!group().replicas.some(r => r.node === selected)) selected = group().replicas[0].node;
+  if (large && !allLinks) {
+    graphs.forEach((g,i) => { g.panel.hidden = i !== index; });
+  }
+  // Scroll inside the panels only, keeping the controls in place.
+  for (const item of [shardButtons[index],graphs[index]?.panel]) {
+    if (!item || item.hidden) continue;
+    const container = item.parentElement;
+    const bounds = container.getBoundingClientRect(), rect = item.getBoundingClientRect();
+    if (rect.top < bounds.top) container.scrollTop += rect.top-bounds.top;
+    else if (rect.bottom > bounds.bottom) container.scrollTop += rect.bottom-bounds.bottom;
+  }
+}
+
+function showPreview(index) {
+  previewIndex = index;
+  $("preview").textContent = shardButtons[index]?.title || "";
+}
+
+function nextIssue(level) {
+  for (let step=1; step<=shardButtons.length; step++) {
+    const index = (selectedShard+step)%shardButtons.length;
+    if (shardButtons[index].dataset.level === level) {
+      selectShard(index);
+      display();
+      break;
+    }
+  }
+}
+
+$("tiles").onkeydown = event => {
+  const columns = getComputedStyle($("tiles")).gridTemplateColumns.split(" ").length;
+  const steps = {ArrowLeft:-1,ArrowRight:1,ArrowUp:-columns,ArrowDown:columns};
+  if (!Object.hasOwn(steps,event.key)) return;
+  event.preventDefault();
+  const index = selectedShard+steps[event.key];
+  if (!shardButtons[index]) return;
+  selectShard(index);
+  display();
+  shardButtons[index].focus({preventScroll:true});
+};
+
+$("warning-next").onclick = () => nextIssue("warning");
+$("critical-next").onclick = () => nextIssue("critical");
+$("show-all").onclick = () => {
+  allLinks = !allLinks;
+  $("show-all").setAttribute("aria-pressed",String(allLinks));
+  $("show-all").textContent = allLinks ? "Только выбранный" : "Все связи";
+  $("map").classList.toggle("focused",!allLinks);
+  for (const g of graphs) g.panel.hidden = false;
+  selectShard(selectedShard);
+  display();
+};
+
+$("query").oninput = () => $("query").setCustomValidity("");
+$("lookup").onsubmit = event => {
+  event.preventDefault();
+  const input = $("query"), q = input.value.trim().toLowerCase();
+  const node = state.nodes.findIndex(n => n.name.toLowerCase() === q);
+  let index = state.shards.findIndex(s => s.id.toLowerCase() === q);
+  if (index < 0 && node >= 0) {
+    const hosts = s => s.replicas.some(r => r.node === node);
+    index = hosts(group()) ? selectedShard : state.shards.findIndex(hosts);
+    if (index >= 0) selected = node;
+  }
+  if (index < 0) {
+    input.setCustomValidity("Введите точное имя шарда или узла");
+    input.reportValidity();
+    return;
+  }
+  selectShard(index);
+  input.value = "";
+  display();
+};
+
+// Keep positions stable during elections. Shared nodes appear once per
+// shard on the large map, with controls still targeting the physical node.
+function addGraph(indices, shardIndex) {
+  const overview = shardIndex !== undefined;
+  const panel = document.createElement("div"), canvas = document.createElement("canvas");
+  panel.className = "graph";
+  canvas.setAttribute("aria-hidden","true");
+  panel.append(canvas);
+  const count = indices.length;
+  if (overview) {
+    const label = document.createElement("span");
+    label.className = "graph-label";
+    label.textContent = state.shards[shardIndex].id;
+    panel.append(label);
+    panel.onclick = () => { selectShard(shardIndex); display(); };
+    if (count > 3) {
+      panel.classList.add("wide");
+      panel.style.height = Math.max(144,count*24)+"px";
+    }
+  } else {
+    panel.style.height = Math.max(166,Math.ceil(count/2)*70+26)+"px";
+  }
+  const buttons = new Map();
+  indices.forEach((i,k) => {
+    const button = document.createElement("button"), name = document.createElement("strong");
+    button.className = "node";
+    if (!overview) {
+      button.style.left = k%2 ? "75%" : k === count-1 ? "50%" : "25%";
+      button.style.top = count <= 2 ? "50%" : 48+Math.floor(k/2)*70+"px";
+    } else if (count <= 3) {
+      const top = count === 3 && k === 0;
+      button.style.left = top || count === 1 ? "50%" : k === count-1 ? "76%" : "24%";
+      button.style.top = count < 3 ? "55%" : top ? "23%" : "77%";
+    } else {
+      const angle = 2*Math.PI*k/count;
+      button.style.left = 50+36*Math.sin(angle)+"%";
+      button.style.top = 50-32*Math.cos(angle)+"%";
+    }
+    name.textContent = state.nodes[i].name;
+    button.append(name,document.createElement("small"));
+    button.onclick = event => {
+      event.stopPropagation();
+      selected = i;
+      if (overview) selectShard(shardIndex);
+      display();
+    };
+    buttons.set(i,button);
+    panel.append(button);
+  });
+  panel.dataset.graph = graphs.length;
+  graphs.push({panel,canvas,buttons,shardIndex});
+  $("map").append(panel);
+  visibility.observe(panel);
+}
+
+function initTopology() {
   if (shardButtons.length) return;
+  const count = state.nodes.length;
+  $("shards").classList.toggle("compact",state.shards.length > 4);
+  large = state.shards.length > 8;
+  $("navigator").hidden = $("show-all").hidden = !large;
+  $("shards").hidden = large;
+  $("map").classList.toggle("focused",large);
+  if (count > 6 || large) {
+    $("map").classList.add("overview");
+    state.shards.forEach((s,i) => addGraph(s.replicas.map(r => r.node),i));
+  } else {
+    addGraph(state.nodes.map((_,i) => i));
+  }
   state.shards.forEach((s,i) => {
     const button = document.createElement("button");
+    if (large) {
+      button.className = "tile";
+      button.onclick = () => { selectShard(i); display(); };
+      button.onmouseenter = button.onfocus = () => showPreview(i);
+      button.onmouseleave = button.onblur = () => showPreview(-1);
+      shardButtons.push(button);
+      $("tiles").append(button);
+      return;
+    }
     button.className = "shard-card";
     const name = document.createElement("strong"), leaders = document.createElement("span");
     const placement = document.createElement("span"), stats = document.createElement("small");
@@ -34,10 +210,11 @@ function initShards() {
     name.textContent = s.id;
     placement.textContent = s.replicas.map(r => state.nodes[r.node].name).join(" · ");
     button.append(name,leaders,placement,stats);
-    button.onclick = () => { selectedShard = i; display(); };
+    button.onclick = () => { selectShard(i); display(); };
     shardButtons.push(button);
     $("shards").append(button);
   });
+  selectShard(0);
   if ($("key").value === "demo/message") $("key").value = state.shards[0].key;
   $("key-count").value = state.key_count; $("value-bytes").value = state.value_bytes;
   resolveKey();
@@ -66,23 +243,42 @@ function canvasContext(canvas) {
 }
 
 function drawMap() {
-  const canvas = $("edges"), {ctx} = canvasContext(canvas);
+  for (const graph of visibleGraphs) drawGraph(graph);
+}
+
+function drawGraph({panel,canvas,buttons,shardIndex}) {
+  const overview = shardIndex !== undefined;
+  const shard = state.shards[shardIndex ?? selectedShard];
+  panel.classList.toggle("current",shardIndex === selectedShard);
+  const {ctx} = canvasContext(canvas);
   const origin = canvas.getBoundingClientRect();
-  const points = nodeButtons.map(el => {
-    const r = el.getBoundingClientRect();
-    return [r.left+r.width/2-origin.left,r.top+r.height/2-origin.top];
+  const points = new Map();
+  buttons.forEach((el,i) => {
+    const n = state.nodes[i], r = shard.replicas.find(r => r.node === i);
+    el.setAttribute("aria-pressed",String(selected === i && shard === group()));
+    el.classList.toggle("off",!n.running);
+    el.classList.toggle("isolated",n.isolated);
+    el.classList.toggle("leader",Boolean(n.running && r?.leader));
+    el.classList.toggle("absent",!r);
+    const status = !n.running ? "Выключена" : !r ? "Без реплики" : n.isolated ? r.leader ? "Лидер · изоляция" : "Изолирована" : r.leader ? "Лидер" : r.ready ? "Реплика" : "Запуск…";
+    el.querySelector("small").textContent = status;
+    el.title = n.name+" · "+shard.id+" · "+status;
+    el.setAttribute("aria-label",el.title);
+    if (!r) return;
+    const rect = el.getBoundingClientRect();
+    points.set(i,[rect.left+rect.width/2-origin.left,rect.top+rect.height/2-origin.top]);
   });
-  const members = new Set(group().replicas.map(r => r.node));
   for (const {a,b,up} of state.links) {
-    if (!members.has(a) || !members.has(b)) continue;
+    const from = points.get(a), to = points.get(b);
+    if (!from || !to) continue;
     const active = up && state.nodes[a].running && state.nodes[b].running;
     ctx.strokeStyle = active ? "#72aa8c" : up ? "#555e62" : "#c07c72";
     ctx.setLineDash(active ? [] : [5,6]);
     ctx.lineWidth = 2; ctx.beginPath();
-    ctx.moveTo(...points[a]); ctx.lineTo(...points[b]); ctx.stroke();
+    ctx.moveTo(...from); ctx.lineTo(...to); ctx.stroke();
     if (!up) {
-      const x = (points[a][0]+points[b][0])/2, y = (points[a][1]+points[b][1])/2;
-      ctx.fillStyle = "#392b2b"; ctx.beginPath(); ctx.arc(x,y,9,0,Math.PI*2); ctx.fill();
+      const x = (from[0]+to[0])/2, y = (from[1]+to[1])/2;
+      ctx.fillStyle = "#392b2b"; ctx.beginPath(); ctx.arc(x,y,overview ? 7 : 9,0,Math.PI*2); ctx.fill();
       ctx.fillStyle = "#ffa397"; ctx.textAlign = "center"; ctx.font = "16px monospace";
       ctx.fillText("×",x,y+5);
     }
@@ -134,7 +330,7 @@ function displayProof() {
     const div = document.createElement("div");
     div.className = "proof-row";
     const count = (result.readings || []).filter(r => r.code === "OK" && r.value === result.value).length;
-    div.textContent = result.shard+" · "+count+"/3 совпали · "+result.key+" = "+JSON.stringify(result.value);
+    div.textContent = result.shard+" · "+count+"/"+state.shards.find(s => s.id === result.shard).replicas.length+" совпали · "+result.key+" = "+JSON.stringify(result.value);
     return div;
   });
   $("proof-readings").replaceChildren(...recovery,...results);
@@ -146,29 +342,54 @@ function display() {
   $("live").textContent = online ? state?.busy ? "Проверка данных…" : "Стенд онлайн" : "Нет соединения";
   $("live").classList.toggle("online",online);
   if (!state) return;
-  initShards();
+  if (location.hash === "#replicas") {
+    replicaTable.render(locked);
+    return;
+  }
+  initTopology();
   const shard = group(), {nodes,rate} = state;
+  let ready = 0, replicas = 0, availableShards = 0;
+  const totals = {healthy:0,warning:0,critical:0};
   shardButtons.forEach((button,i) => {
     const s = state.shards[i], latest = s.history?.at(-1);
     button.setAttribute("aria-pressed",String(i === selectedShard));
-    button.classList.toggle("degraded",!hasQuorum(s));
+    const available = hasQuorum(s);
+    replicas += s.replicas.length;
+    ready += s.replicas.filter(r => r.ready).length;
+    if (available) availableShards++;
+
     const leaders = s.replicas.filter(r => r.leader).map(r => nodes[r.node].name);
+    if (large) {
+      button.tabIndex = i === selectedShard ? 0 : -1;
+      const impaired = s.replicas.some(r => !r.ready || !nodes[r.node].running || nodes[r.node].isolated);
+      const reason = !available ? "Нет кворума" : impaired ? "Реплика недоступна" :
+        leaders.length !== 1 ? "Смена лидера" : latest?.failed ? "Ошибки записи" : latest?.skipped ? "Пропуски" : "";
+      const level = !available ? "critical" : reason ? "warning" : "healthy";
+      totals[level]++;
+      button.dataset.level = level;
+      button.title = [s.id,reason || "Лидер "+leaders[0],(latest?.ok || 0)+" подтв./с"].join(" · ");
+      button.setAttribute("aria-label",button.title);
+      return;
+    }
+    button.classList.toggle("degraded",!available);
     button.querySelector(".shard-leaders").textContent = leaders.length ? "Лидер · "+leaders.join(", ") : "Выборы лидера";
-    button.querySelector("small").textContent = (hasQuorum(s) ? "Большинство доступно" : "Потерян кворум")+" · "+(latest?.ok || 0)+" подтверждено/с · "+(latest?.failed || 0)+" ошибок/с";
+    button.querySelector("small").textContent = state.shards.length > 4
+      ? (available ? (latest?.ok || 0)+" подтверждено/с" : "Нет кворума")+" · "+(latest?.failed || 0)+" ошибок/с"
+      : (available ? "Большинство доступно" : "Потерян кворум")+" · "+(latest?.ok || 0)+" подтверждено/с · "+(latest?.failed || 0)+" ошибок/с";
   });
-  $("topology-title").textContent = shard.id;
+  if (large) {
+    for (const [level,count] of Object.entries(totals)) {
+      $(level+"-count").textContent = count;
+      if (level !== "healthy") $(level+"-next").disabled = !count;
+    }
+    showPreview(previewIndex);
+  }
+  $("counts").textContent = `Узлов ${nodes.filter(n => n.running).length}/${nodes.length} · Кворум ${availableShards}/${state.shards.length} · Реплик ${ready}/${replicas}`;
+  $("topology-title").textContent = large ? "Шард "+shard.id : shard.id;
   $("load-title").textContent = "Нагрузка · "+shard.id;
   $("sample-key").textContent = "Ключ для "+shard.id;
-  nodeButtons.forEach((el,i) => {
-    const n = nodes[i], r = shard.replicas.find(r => r.node === i);
-    el.setAttribute("aria-pressed",String(selected === i));
-    el.classList.toggle("off",!n.running);
-    el.classList.toggle("leader",Boolean(n.running && r?.leader));
-    el.classList.toggle("absent",!r);
-    el.querySelector("small").textContent = !n.running ? "Выключена" : !r ? "Без реплики" : n.isolated ? r.leader ? "Лидер · изоляция" : "Изолирована" : r.leader ? "Лидер" : r.ready ? "Реплика" : "Запуск…";
-  });
   const quorum = hasQuorum(shard);
-  $("quorum").textContent = quorum ? "Для записи · 2 из 3" : "Нет кворума";
+  $("quorum").textContent = quorum ? `Для записи · ${majority(shard)} из ${shard.replicas.length}` : "Нет кворума";
   $("quorum").className = "pill "+(quorum ? "good" : "bad");
   $("connections").textContent = "Остановка и изоляция действуют на весь узел";
   const n = nodes[selected], r = shard.replicas.find(r => r.node === selected);
@@ -209,6 +430,11 @@ async function refresh() {
     if (!response.ok) throw Error(response.statusText);
     const next = await response.json();
     if (version !== refreshVersion) return;
+    // A restart on the same UI port can load a different manifest.
+    if (state && topologyKey(next) !== topologyKey(state)) {
+      location.reload();
+      return;
+    }
     state = next; online = true;
   } catch {
     if (version !== refreshVersion) return;
@@ -228,9 +454,13 @@ async function action(body) {
 
 async function perform(fn) {
   if (pending || !online || state.busy) return;
-  pending = true; $("error").hidden = true; display();
+  pending = true; $("error").hidden = true; $("detail-error").hidden = true; display();
   try { await fn(); }
-  catch (error) { $("error").textContent = error.message; $("error").hidden = false; }
+  catch (error) {
+    const target = $("detail").open ? $("detail-error") : $("error");
+    target.textContent = error.message;
+    target.hidden = false;
+  }
   finally { await refresh(); pending = false; display(); }
 }
 
@@ -250,14 +480,14 @@ function renderReadings(rows,key) {
   }));
 }
 
-async function readKey(key,selectShard) {
+async function readKey(key,followKey) {
   if (readingPending) return;
   readingPending = true;
   const version = readVersion;
   try {
     const response = await action({action:"read",key});
     if (version !== readVersion || key !== $("key").value) return;
-    if (selectShard) selectedShard = state.shards.findIndex(s => s.id === response.shard);
+    if (followKey) selectShard(state.shards.findIndex(s => s.id === response.shard));
     renderReadings(response.readings,key);
   } finally { readingPending = false; }
 }
@@ -282,7 +512,7 @@ async function inspect(write) {
   });
 }
 
-nodeButtons.forEach((el,i) => el.onclick = () => { selected = i; display(); });
+
 $("power").onclick = () => perform(() => action({action:state.nodes[selected].running ? "kill" : "start",index:selected}));
 $("network").onclick = () => perform(() => action({action:state.nodes[selected].isolated ? "reconnect" : "isolate",index:selected}));
 $("restore").onclick = () => perform(() => action({action:"restore"}));
@@ -326,9 +556,20 @@ new ResizeObserver(() => { if (state) { drawMap(); drawChart(); } }).observe($("
 
 async function poll() {
   await refresh();
-  if (online && !pending && watchedKey && $("watch").checked) {
+  if (location.hash !== "#replicas" && online && !pending && watchedKey && $("watch").checked) {
     try { await readKey(watchedKey,false); } catch { /* The next poll retries the read. */ }
   }
   setTimeout(poll,700);
 }
+function changeView() {
+  const table = location.hash === "#replicas";
+  document.body.classList.toggle("table-view",table);
+  if (!table) {
+    $("detail").close();
+    if (document.fullscreenElement) document.exitFullscreen();
+  }
+  display();
+}
+window.addEventListener("hashchange",changeView);
+changeView();
 poll();

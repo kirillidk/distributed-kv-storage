@@ -223,3 +223,44 @@ func TestCompactValidation(t *testing.T) {
 	_, err := Decode(strings.NewReader(source))
 	require.ErrorContains(t, err, "share port 8000")
 }
+
+func TestSingleHostPorts(t *testing.T) {
+	const spec = `version: 1
+cluster_id: local
+single_host: true
+engines_per_node: 2
+defaults:
+  listen_host: 127.0.0.1
+  repl_port: 7001
+  engine_port: 8000
+  metrics_port: 9000
+  restart_delay: 1s
+  shutdown_timeout: 5s
+  data_dir: data/{node_id}/{shard_id}
+engine_profiles:
+  kv: {command: [kv-engine, --port, "{engine_port}", --metrics-listen, "{metrics_listen_addr}"]}
+shard_sets:
+  - ids: [s1, s0]
+    profile: kv
+    columns: {b: {}, a: {}}
+`
+	m := decodeCompact(t, spec)
+	require.Len(t, m.Nodes, 2)
+	require.Equal(t, "127.0.0.1:7001", m.Nodes[0].Repl.ListenAddr)
+	require.Equal(t, "127.0.0.1:7002", m.Nodes[1].Repl.ConnectAddr)
+	require.Equal(t, "127.0.0.1:8001", m.Shards[0].Replicas[1].Engine.ConnectAddr)
+	engine := m.Shards[1].Replicas[0].Engine
+	require.Equal(t, "127.0.0.1:8002", engine.ConnectAddr)
+	require.Equal(t, []string{"kv-engine", "--port", "8002", "--metrics-listen", "127.0.0.1:9002"}, engine.Command)
+	require.Equal(t, m.Revision(), decodeCompact(t, strings.Replace(spec, "s1, s0", "s0, s1", 1)).Revision())
+	for _, tc := range []struct{ from, to, want string }{
+		{"127.0.0.1", "0.0.0.0", "loopback"},
+		{"7001", "65535", "computed port 65536"},
+		{"9000", "8002", "share port"},
+		{"8000", "65534", "computed port 65536"},
+		{"defaults:", "nodes: {extra: {connect_host: other}}\ndefaults:", "cannot override hosts"},
+	} {
+		_, err := Decode(strings.NewReader(strings.Replace(spec, tc.from, tc.to, 1)))
+		require.ErrorContains(t, err, tc.want)
+	}
+}

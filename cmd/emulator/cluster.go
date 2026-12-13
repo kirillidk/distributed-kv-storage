@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net"
@@ -20,8 +21,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const nodeCount = 4
-
 type nodeState struct {
 	Name     string `json:"name"`
 	Running  bool   `json:"running"`
@@ -37,6 +36,7 @@ type node struct {
 }
 
 type replicaState struct {
+	Column string `json:"column"`
 	Node   int    `json:"node"`
 	Ready  bool   `json:"ready"`
 	Leader bool   `json:"leader"`
@@ -80,7 +80,7 @@ type cluster struct {
 	keyCount   int
 	valueBytes int
 	activeLoad int
-	nodes      [nodeCount]node
+	nodes      []node
 	links      []*link
 	shards     []*shard
 	events     []event
@@ -97,10 +97,10 @@ func (c *cluster) log(message string) {
 	}
 }
 
-func newCluster(dir, replBin, engineBin string) (*cluster, error) {
+func newCluster(dir, replBin, manifestPath string) (*cluster, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &cluster{replBin: replBin, cancel: cancel, ctx: ctx, keyCount: 256, valueBytes: 256}
-	err := c.configure(dir, engineBin)
+	err := c.configure(dir, manifestPath)
 	if err == nil {
 		for i := range c.nodes {
 			if err = c.start(i); err != nil {
@@ -117,90 +117,112 @@ func newCluster(dir, replBin, engineBin string) (*cluster, error) {
 	return c, nil
 }
 
-func (c *cluster) configure(dir, engineBin string) error {
-	// Reserve the endpoints until all real and proxy ports have been allocated.
+func (c *cluster) configure(dir, manifestPath string) error {
+	m, err := manifest.Load(manifestPath)
+	if err != nil {
+		return err
+	}
+	topology := m.Canonical()
+	// All processes share the same host. Check endpoints before opening any
+	// proxies so we neither attach to an existing cluster nor reuse its ports.
 	var reserved []net.Listener
 	defer func() {
 		for _, l := range reserved {
 			l.Close()
 		}
 	}()
-	topology := manifest.Manifest{Version: 1, ClusterID: "kv-lab"}
-	reserve := func() (string, error) {
-		l, err := net.Listen("tcp4", "127.0.0.1:0")
+	reserve := func(addr string) error {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil || (host != "localhost" && !net.ParseIP(host).IsLoopback()) {
+			return fmt.Errorf("demo requires local loopback addresses, got %q", addr)
+		}
+		l, err := net.Listen("tcp", addr)
 		if err != nil {
-			return "", err
+			return fmt.Errorf("reserve demo endpoint %s: %w", addr, err)
 		}
 		reserved = append(reserved, l)
-		return l.Addr().String(), nil
+		return nil
 	}
+
+	c.nodes = make([]node, len(topology.Nodes))
+	c.links = []*link{}
+	index := make(map[string]int)
 	connect := grpc.WithTransportCredentials(insecure.NewCredentials())
-	for i := range c.nodes {
-		n := &c.nodes[i]
-		n.Name = fmt.Sprintf("node-%d", i+1)
-		addr, err := reserve()
-		if err != nil {
+	for i, entry := range topology.Nodes {
+		addr := entry.Repl.ConnectAddr
+		if addr != entry.Repl.ListenAddr {
+			return fmt.Errorf("demo node %s requires matching repl listen_addr and connect_addr", entry.ID)
+		}
+		if err := reserve(addr); err != nil {
 			return err
 		}
+		index[entry.ID] = i
+		n := &c.nodes[i]
+		n.Name = entry.ID
 		n.repl, err = grpc.NewClient(addr, connect)
 		if err != nil {
 			return err
 		}
-		topology.Nodes = append(topology.Nodes, manifest.Node{ID: n.Name, Repl: manifest.Repl{ListenAddr: addr, ConnectAddr: addr}})
 	}
-
-	// Both groups tolerate one node failure and have independent majorities.
-	placements := [][]int{{0, 1, 2}, {1, 2, 3}}
-	for index, members := range placements {
-		id := fmt.Sprintf("shard-%c", 'a'+index)
-		group := &shard{ID: id, Key: exampleKey("demo/message", index, len(placements)), LoadKeys: loadKeys(index, len(placements), c.keyCount)}
+	dirs := make(map[string]bool)
+	keys := loadKeys(len(topology.Shards), c.keyCount)
+	for i, entry := range topology.Shards {
+		count := len(topology.Shards)
+		group := &shard{ID: entry.ID, Key: exampleKey("demo/message", i, count), LoadKeys: keys[i]}
 		c.shards = append(c.shards, group)
-		entry := manifest.Shard{ID: id}
-		for _, i := range members {
-			addr, err := reserve()
+		for _, r := range entry.Replicas {
+			path, err := filepath.Abs(r.DataDir)
 			if err != nil {
+				return err
+			}
+			if dirs[path] {
+				return fmt.Errorf("demo replicas share data directory %q", path)
+			}
+			dirs[path] = true
+			addr := r.Engine.ConnectAddr
+			if err := reserve(addr); err != nil {
 				return err
 			}
 			engine, err := grpc.NewClient(addr, connect)
 			if err != nil {
 				return err
 			}
-			group.Replicas = append(group.Replicas, &replica{replicaState: replicaState{Node: i}, engine: engine})
-			_, port, _ := net.SplitHostPort(addr)
-			n := &c.nodes[i]
-			entry.Replicas = append(entry.Replicas, manifest.Replica{NodeID: n.Name, DataDir: filepath.Join(dir, n.Name, id), Engine: manifest.Engine{
-				ConnectAddr: addr, Command: []string{engineBin, "--host", "127.0.0.1", "--port", port, "--metrics-listen", "127.0.0.1:0"},
-				RestartDelay: manifest.Duration{Duration: time.Second}, ShutdownTimeout: manifest.Duration{Duration: time.Second},
-			}})
+			group.Replicas = append(group.Replicas, &replica{replicaState: replicaState{Node: index[r.NodeID], Column: r.Column()}, engine: engine})
 		}
-		topology.Shards = append(topology.Shards, entry)
 	}
 
-	var routes [nodeCount][nodeCount]string
-	for i := range c.nodes {
-		for j := i + 1; j < nodeCount; j++ {
-			fwd, err := newProxy(topology.Nodes[j].Repl.ListenAddr)
-			if err != nil {
-				return err
+	// Only remote repl addresses differ between the temporary node views.
+	routes := make([]map[int]string, len(c.nodes))
+	for i := range routes {
+		routes[i] = make(map[int]string)
+	}
+	// A node pair shares one transport across all its common shards.
+	for _, group := range c.shards {
+		for k, src := range group.Replicas {
+			for _, dst := range group.Replicas[k+1:] {
+				i, j := src.Node, dst.Node
+				if routes[i][j] != "" {
+					continue
+				}
+				fwd, err := newProxy(topology.Nodes[j].Repl.ListenAddr)
+				if err != nil {
+					return err
+				}
+				rev, err := newProxy(topology.Nodes[i].Repl.ListenAddr)
+				if err != nil {
+					fwd.shutdown()
+					return err
+				}
+				c.links = append(c.links, &link{A: i, B: j, Up: true, forward: fwd, reverse: rev})
+				routes[i][j], routes[j][i] = fwd.Addr().String(), rev.Addr().String()
 			}
-			rev, err := newProxy(topology.Nodes[i].Repl.ListenAddr)
-			if err != nil {
-				fwd.shutdown()
-				return err
-			}
-			c.links = append(c.links, &link{A: i, B: j, Up: true, forward: fwd, reverse: rev})
-			routes[i][j], routes[j][i] = fwd.Addr().String(), rev.Addr().String()
 		}
 	}
 	for i := range c.nodes {
-		for j := range topology.Nodes {
-			addr := topology.Nodes[j].Repl.ListenAddr
-			if i != j {
-				addr = routes[i][j]
-			}
-			topology.Nodes[j].Repl.ConnectAddr = addr
+		for j, n := range topology.Nodes {
+			topology.Nodes[j].Repl.ConnectAddr = cmp.Or(routes[i][j], n.Repl.ListenAddr)
 		}
-		path := filepath.Join(dir, c.nodes[i].Name+".yaml")
+		path := filepath.Join(dir, fmt.Sprintf("node-%d.yaml", i))
 		if err := topology.Validate(); err != nil {
 			return err
 		}
@@ -236,13 +258,14 @@ func (c *cluster) start(i int) error {
 		return err
 	}
 	cmd := exec.Command(c.replBin, "--manifest", n.manifest, "--node-id", n.Name)
+	cmd.Env = append(os.Environ(), "PATH="+filepath.Dir(c.replBin)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
 		return err
 	}
 	n.cmd, n.Running, n.exited = cmd, true, make(chan struct{})
-	c.log(n.Name + " запущена")
+	c.log(n.Name + " started")
 	c.workers.Go(func() {
 		err := cmd.Wait()
 		c.mu.Lock()
@@ -250,7 +273,7 @@ func (c *cluster) start(i int) error {
 		// If repl itself exited unexpectedly, also stop its supervised engine.
 		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		if n.Running {
-			c.log(fmt.Sprintf("%s завершилась (%v)", n.Name, err))
+			c.log(fmt.Sprintf("%s exited (%v)", n.Name, err))
 		}
 		c.clearNode(i)
 		n.cmd = nil
@@ -270,7 +293,7 @@ func (c *cluster) kill(i int) error {
 		return err
 	}
 	c.clearNode(i)
-	c.log(n.Name + " остановлена")
+	c.log(n.Name + " stopped")
 	return nil
 }
 
@@ -286,11 +309,11 @@ func (c *cluster) setNetwork(i int, connected bool) {
 		l.forward.setBlocked(!up)
 		l.reverse.setBlocked(!up)
 		l.Up = up
-		action := " отключена"
+		action := " disconnected"
 		if up {
-			action = " восстановлена"
+			action = " restored"
 		}
-		c.log("Связь " + c.nodes[l.A].Name + " ↔ " + c.nodes[l.B].Name + action)
+		c.log("Link " + c.nodes[l.A].Name + " <-> " + c.nodes[l.B].Name + action)
 	}
 }
 

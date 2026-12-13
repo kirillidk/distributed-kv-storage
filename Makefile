@@ -1,12 +1,16 @@
 BUF ?= buf
+DEMO_MANIFEST ?= examples/demo.yaml
 BASE_BRANCH ?= main
 GENERATED_DIRS := api/gen/go internal/repl/gen/go
 
-.PHONY: ci format lint generate check-generated breaking vet test demo
+.PHONY: ci format lint generate check-generated breaking vet test demo demo-large
+
+demo-large: DEMO_MANIFEST = examples/demo-large.yaml
+demo-large: demo
 
 demo:
 	go build -o .demo-bin/ ./cmd/emulator ./cmd/repl ./cmd/kv-engine
-	./.demo-bin/emulator
+	./.demo-bin/emulator --manifest "$(DEMO_MANIFEST)"
 
 ci: lint check-generated vet test
 

@@ -92,12 +92,64 @@ repl manifest apply --current cluster.yaml --desired next.yaml
 
 Engine profiles support updating one replica or a column across shards.
 `apply` requires the shared `REPL_MANIFEST_TOKEN` set on the repl nodes
-and in the CLI environment. Run `make demo` to start a smaller
-cluster and exercise requests through its UI.
+and in the CLI environment.
 
 A key selects index `CRC32-IEEE(key bytes) % len(shards)` in the lexicographically
 sorted shard IDs. Reordering the manifest preserves placement. Each engine
 rejects keys outside its shard with `FailedPrecondition`. [Go key placement function](api/sharding/sharding.go)
+
+## Local demo
+
+Run `make demo` and open [the UI](http://127.0.0.1:8090). The emulator starts
+the four nodes in [examples/demo.yaml](examples/demo.yaml). Stop node-1 and
+node-2 under load to see shard-a lose its majority while shard-b keeps
+accepting writes. Restore the nodes to watch the replicas catch up.
+
+Run `make demo-large` for [480 local nodes](examples/demo-large.yaml).
+The 160 shards each have three dedicated nodes. This starts 1441 processes
+including the emulator, supervisors, engine guards and engines. Start it
+before presenting and wait for all replicas and quorums in the header.
+Use one demo at a time as both serve the UI on port 8090.
+
+Each cell on the map represents one shard. Select a cell, use the arrow
+keys or search for a shard or node by name. Click **Внимание** or
+**Нет кворума** to cycle through affected shards. **Все связи** shows all
+replica groups. Green nodes are leaders and dashed red lines mark isolated links. With load running, isolate `s000-a` and
+`s000-b` to drop quorum on `s000`. The other shards can still write.
+Use **Восстановить узлы** to reconnect them. The large demo keeps its
+WALs in `.demo-data/large-480/`.
+
+Open **Таблица** or [the replica table](http://127.0.0.1:8090/#replicas)
+for a live view grouped by manifest column. The dividers in each column
+mark node boundaries. A badge shows how many shards share that node.
+Select a cell for replica details and node controls. Stopping or isolating
+a node affects all shards it hosts. **Проблемные** filters the table to
+shards with unavailable or isolated replicas, missing quorum or a leader
+count other than one.
+
+Both examples use [`single_host: true`](docs/manifest.md) to assign loopback
+ports automatically. The small demo uses `placement.voters` for overlapping
+groups. The large demo generates nodes from `shard_sets` and `columns`.
+
+To inspect the expanded configuration or run a different local manifest:
+
+```sh
+./.demo-bin/repl manifest expand --manifest examples/demo.yaml
+./.demo-bin/repl manifest expand --manifest examples/demo-large.yaml
+make demo DEMO_MANIFEST=path/to/local.yaml
+```
+
+Use a trusted compact or explicit manifest with free loopback ports,
+matching repl listen and connect addresses, and a separate data directory
+per replica. The emulator runs the configured engine commands with the
+repl binary directory first on PATH. Relative paths start at the working
+directory. The default WALs persist in `.demo-data/` across runs. Use fresh
+directories when changing shard placement.
+
+The emulator reads the manifest at startup. It gives each repl process a
+temporary expanded copy with remote peer addresses routed through local
+TCP proxies for network isolation. The source YAML stays unchanged.
+The multi-host [cluster example](examples/cluster.yaml) requires separate hosts.
 
 ## Development
 

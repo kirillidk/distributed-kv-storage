@@ -17,6 +17,7 @@ import (
 )
 
 type compactManifest struct {
+	SingleHost     bool                     `yaml:"single_host"`
 	Version        Version                  `yaml:"version"`
 	ClusterID      string                   `yaml:"cluster_id"`
 	EnginesPerNode *integer                 `yaml:"engines_per_node"`
@@ -201,11 +202,20 @@ func (c compactManifest) expand() (Manifest, error) {
 	}
 	nodes := make(map[string]compactNode, len(assignments))
 	sockets := make(map[networkPort]string)
-	for _, id := range slices.Sorted(maps.Keys(assignments)) {
+	for nodeIndex, id := range slices.Sorted(maps.Keys(assignments)) {
 		node := c.Nodes[id]
 		node.nodeSettings = node.withDefaults(c.Defaults)
-		connectHost := yamlText(id)
-		node.ConnectHost = cmp.Or(node.ConnectHost, &connectHost)
+		if c.SingleHost {
+			node.ConnectHost = node.ListenHost
+			if node.ReplPort != nil {
+				port := *node.ReplPort + integer(nodeIndex)
+				node.ReplPort = &port
+			}
+		}
+		if node.ConnectHost == nil {
+			host := yamlText(id)
+			node.ConnectHost = &host
+		}
 		expanded, err := node.expand(id)
 		if err != nil {
 			return m, err
@@ -216,12 +226,19 @@ func (c compactManifest) expand() (Manifest, error) {
 		nodes[id] = node
 		m.Nodes = append(m.Nodes, expanded)
 	}
+	replicaIndex := 0
 	for index, id := range slices.Sorted(maps.Keys(placements)) {
 		shard := Shard{ID: id}
 		placements := placements[id]
 		slices.SortFunc(placements, func(a, b compactReplica) int { return cmp.Compare(a.nodeID, b.nodeID) })
 		for _, placement := range placements {
-			replica, err := c.expandReplica(id, index, placement, nodes[placement.nodeID], sockets)
+			// On a shared host even replicas of the same shard need distinct ports.
+			portOffset := index
+			if c.SingleHost {
+				portOffset = replicaIndex
+			}
+			replicaIndex++
+			replica, err := c.expandReplica(id, portOffset, placement, nodes[placement.nodeID], sockets)
 			if err != nil {
 				return m, err
 			}
@@ -243,6 +260,12 @@ func (c compactManifest) validateProfiles() error {
 	if err := c.Defaults.validate("defaults"); err != nil {
 		return err
 	}
+	if c.SingleHost {
+		ip, err := netip.ParseAddr(string(value(c.Defaults.ListenHost)))
+		if err != nil || !ip.IsLoopback() {
+			return errors.New("single_host requires a loopback IP in defaults.listen_host")
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(c.Profiles)) {
 		path := "engine_profiles." + name + ".command"
 		if strings.TrimSpace(name) == "" {
@@ -261,6 +284,9 @@ func (c compactManifest) validateProfiles() error {
 	for _, id := range slices.Sorted(maps.Keys(c.Nodes)) {
 		node := c.Nodes[id]
 		path := "nodes." + id
+		if c.SingleHost && (node.ListenHost != nil || node.ConnectHost != nil) {
+			return fmt.Errorf("%s cannot override hosts in single_host mode", path)
+		}
 		if err := node.nodeSettings.validate(path); err != nil {
 			return err
 		}
@@ -483,12 +509,12 @@ func validateHost(host string) error {
 	return nil
 }
 
-func (c compactManifest) expandReplica(id string, index int, p compactReplica, n compactNode, sockets map[networkPort]string) (Replica, error) {
+func (c compactManifest) expandReplica(id string, portOffset int, p compactReplica, n compactNode, sockets map[networkPort]string) (Replica, error) {
 	label := fmt.Sprintf("shard %q, column %q on node %q", id, p.columnID, p.nodeID)
 	if n.EnginePort == nil || n.RestartDelay == nil || n.ShutdownTimeout == nil || strings.TrimSpace(string(value(n.DataDir))) == "" {
 		return Replica{}, fmt.Errorf("%s requires engine_port, data_dir, restart_delay and shutdown_timeout", label)
 	}
-	enginePort := int(*n.EnginePort) + index
+	enginePort := int(*n.EnginePort) + portOffset
 	if err := claimPort(sockets, string(*n.ConnectHost), enginePort, label+" engine_port"); err != nil {
 		return Replica{}, err
 	}
@@ -502,7 +528,7 @@ func (c compactManifest) expandReplica(id string, index int, p compactReplica, n
 		if n.MetricsPort == nil {
 			return Replica{}, fmt.Errorf("%s needs metrics_port for engine_profiles.%s.command", label, p.profile)
 		}
-		metricsPort := int(*n.MetricsPort) + index
+		metricsPort := int(*n.MetricsPort) + portOffset
 		if err := claimPort(sockets, string(*n.ConnectHost), metricsPort, label+" metrics_port"); err != nil {
 			return Replica{}, err
 		}

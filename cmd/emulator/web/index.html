@@ -3,33 +3,46 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark"><title>Демо кластера</title>
-  <link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script>
+  <link rel="stylesheet" href="/style.css"><script defer src="/replicas.js"></script><script defer src="/app.js"></script>
 </head>
 <body>
 <header><div class="wrap bar">
   <a class="brand" href="#top"><span class="mark" aria-hidden="true">▤</span>Демо кластера</a>
-  <span class="meta">4 узла · 2 шарда · 6 реплик</span>
+  <span class="meta" id="counts"></span>
   <span class="live" id="live">Подключение…</span>
+  <a class="table-link" href="#replicas">Таблица</a>
   <button id="restore" disabled>Восстановить узлы</button>
   <button id="proof" disabled title="Подтвердить записи, остановить все узлы, запустить их и проверить данные">Проверить сохранность</button>
 </div></header>
 <main class="wrap" id="top">
   <div id="error" role="alert" hidden></div>
   <div id="proof-status" role="status" hidden></div>
+  <section class="panel navigator" id="navigator" hidden>
+    <div class="nav-head">
+      <h2>Шарды</h2>
+      <div class="legend">
+        <span class="healthy">В норме <b id="healthy-count"></b></span>
+        <button class="warning" id="warning-next" title="Перейти к следующему шарду с предупреждением">Внимание <b id="warning-count"></b></button>
+        <button class="critical" id="critical-next" title="Перейти к следующему шарду без кворума">Нет кворума <b id="critical-count"></b></button>
+      </div>
+      <span id="preview"></span>
+      <form id="lookup" role="search">
+        <input id="query" type="search" aria-label="Шард или узел" placeholder="Шард или узел" autocomplete="off" required>
+        <button>Найти</button>
+      </form>
+    </div>
+    <div id="tiles" aria-label="Карта состояния шардов"></div>
+  </section>
   <div id="shards" class="shard-list" aria-label="Выбор шарда"></div>
   <div class="workspace">
     <div class="column">
       <section class="panel topology">
-        <div class="section-head"><h1 id="topology-title">Состояние кластера</h1><span class="pill" id="quorum">Опрос узлов…</span></div>
-        <div id="map"><canvas id="edges" aria-hidden="true"></canvas>
+        <div class="section-head"><h1 id="topology-title">Состояние кластера</h1><div class="actions"><span class="pill" id="quorum">Опрос узлов…</span><button hidden id="show-all" aria-pressed="false">Все связи</button></div></div>
+        <div id="map">
           <div class="map-label">РЕПЛИКАЦИЯ</div>
-          <button class="node n0"><strong>node-1</strong><small>Опрос…</small></button>
-          <button class="node n1"><strong>node-2</strong><small>Опрос…</small></button>
-          <button class="node n2"><strong>node-3</strong><small>Опрос…</small></button>
-          <button class="node n3"><strong>node-4</strong><small>Опрос…</small></button>
           <span class="map-foot" id="connections"></span>
         </div>
-        <div class="node-detail"><div><strong id="selected">node-1</strong><small id="node-info">Загрузка…</small></div>
+        <div class="node-detail"><div><strong id="selected">—</strong><small id="node-info">Загрузка…</small></div>
           <div class="actions"><button id="network" disabled>Изолировать узел</button><button id="power" class="danger" disabled>Остановить узел</button></div>
         </div>
       </section>
@@ -69,4 +82,34 @@
     </div>
   </div>
   <details id="proof-details" hidden><summary>Ход и результаты проверки сохранности</summary><div id="proof-readings"></div></details>
-</main></body></html>
+</main>
+<section id="replicas" aria-label="Таблица реплик">
+  <div class="table-bar">
+    <a class="table-link" href="#top">← Обзор</a>
+    <h1>Шарды</h1>
+    <span id="table-count" role="status">Подключение…</span>
+    <div class="table-tools">
+      <input id="filter" type="search" placeholder="Шард или инстанс" aria-label="Поиск по шарду или инстансу" autocomplete="off">
+      <button id="issues" aria-pressed="false">Проблемные</button>
+      <button id="expand">На весь экран</button>
+    </div>
+  </div>
+  <div class="table-scroll">
+    <table aria-label="Состояние реплик по колонкам">
+      <thead><tr id="column-head"><th scope="col">Шард</th></tr></thead>
+      <tbody id="matrix"></tbody>
+    </table>
+    <p id="no-matches" hidden>Подходящих шардов нет</p>
+  </div>
+  <dialog id="detail" aria-labelledby="detail-title">
+    <div class="detail-title"><h2 id="detail-title"></h2><button id="dismiss" aria-label="Закрыть" autofocus>×</button></div>
+    <p id="detail-summary"></p>
+    <div id="siblings"></div>
+    <dl id="detail-info"></dl>
+    <p id="affected" hidden></p>
+    <p id="detail-error" role="alert" hidden></p>
+    <div class="actions"><button id="detail-network"></button><button id="detail-power"></button></div>
+    <button id="diagram">Открыть на схеме →</button>
+  </dialog>
+</section>
+</body></html>
