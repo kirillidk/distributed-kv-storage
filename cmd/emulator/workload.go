@@ -129,6 +129,14 @@ func (c *cluster) write(ctx context.Context, key, value string) error {
 }
 
 func (c *cluster) writeRequest(ctx context.Context, key, value string, onSend func()) error {
+	if c.writeClient != nil {
+		if onSend != nil {
+			onSend()
+		}
+		_, err := c.writeClient.Set(ctx, &kvv1.SetRequest{Key: []byte(key), Value: []byte(value)})
+		return err
+	}
+
 	group := c.shardForKey(key)
 	group.routeMu.Lock()
 	first := group.route

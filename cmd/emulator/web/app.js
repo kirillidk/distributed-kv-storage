@@ -342,6 +342,7 @@ function display() {
   $("live").textContent = online ? state?.busy ? "Проверка данных…" : "Стенд онлайн" : "Нет соединения";
   $("live").classList.toggle("online",online);
   if (!state) return;
+  $("network").disabled = locked || state.direct_peers;
   if (location.hash === "#replicas") {
     replicaTable.render(locked);
     return;
@@ -391,13 +392,13 @@ function display() {
   const quorum = hasQuorum(shard);
   $("quorum").textContent = quorum ? `Для записи · ${majority(shard)} из ${shard.replicas.length}` : "Нет кворума";
   $("quorum").className = "pill "+(quorum ? "good" : "bad");
-  $("connections").textContent = "Остановка и изоляция действуют на весь узел";
+  $("connections").textContent = state.direct_peers ? "Изоляция недоступна: узлы соединены напрямую" : "Остановка и изоляция действуют на весь узел";
   const n = nodes[selected], r = shard.replicas.find(r => r.node === selected);
   $("selected").textContent = n.name;
   $("node-info").textContent = !n.running ? "Процесс остановлен" : !r ? "Без реплики "+shard.id : r.ready ? "Применено "+r.offset.toLocaleString("ru-RU")+" Б" : "Ожидание готовности";
   $("power").textContent = n.running ? "Остановить узел" : "Запустить узел";
   $("power").className = n.running ? "danger" : "primary";
-  $("network").textContent = n.isolated ? "Вернуть в сеть" : "Изолировать узел";
+  $("network").textContent = state.direct_peers ? "Изоляция недоступна" : n.isolated ? "Вернуть в сеть" : "Изолировать узел";
   const latest = shard.history?.at(-1);
   for (const [id,key] of [["requested","requested"],["sent","sent"],["throughput","ok"],["failures","failed"],["skipped","skipped"]]) $(id).textContent = latest?.[key] || 0;
   $("latency").textContent = latest?.ok ? latest.p95.toLocaleString("ru-RU",{maximumFractionDigits:1})+" мс" : "—";

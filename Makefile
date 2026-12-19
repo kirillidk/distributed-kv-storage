@@ -3,7 +3,7 @@ DEMO_MANIFEST ?= examples/demo.yaml
 BASE_BRANCH ?= main
 GENERATED_DIRS := api/gen/go internal/repl/gen/go
 
-.PHONY: ci format lint generate check-generated breaking vet test demo demo-large
+.PHONY: ci format lint generate check-generated breaking vet test demo demo-large demo-final
 
 demo-large: DEMO_MANIFEST = examples/demo-large.yaml
 demo-large: demo
@@ -11,6 +11,10 @@ demo-large: demo
 demo:
 	go build -o .demo-bin/ ./cmd/emulator ./cmd/repl ./cmd/kv-engine
 	./.demo-bin/emulator --manifest "$(DEMO_MANIFEST)"
+
+demo-final:
+	go build -o .demo-bin/ ./cmd/emulator ./cmd/repl ./cmd/kv-engine ./cmd/grpc-proxy ./cmd/clusterstat ./cmd/kvctl
+	./.demo-bin/emulator --final --direct-peers --proxy-address 127.0.0.1:9000 --manifest examples/final/base.yaml
 
 ci: lint check-generated vet test
 

@@ -151,6 +151,69 @@ temporary expanded copy with remote peer addresses routed through local
 TCP proxies for network isolation. The source YAML stays unchanged.
 The multi-host [cluster example](examples/cluster.yaml) requires separate hosts.
 
+### Final rollout demo
+
+Run from the repository root. The emulator starts three nodes with three
+shards and serves the [replica table](http://127.0.0.1:8090/#replicas).
+[Clusterstat](http://127.0.0.1:8080/) shows the live manifest status.
+The emulator's write button and load generator use grpc-proxy on port 9000.
+The comparison tool reads each replica directly. Network isolation is disabled
+because the nodes connect directly and share one manifest. The node stop,
+start and durability check controls remain available.
+
+Terminal 1
+
+```sh
+make demo-final
+```
+
+Terminal 2, once the launcher reports nine ready replicas
+
+```sh
+export PATH="$PWD/.demo-bin:$PATH"
+export REPL_MANIFEST_TOKEN="$(cat .demo-data/final/manifest-token)"
+kvctl --address 127.0.0.1:9000
+```
+
+In `kvctl`, enter the following commands.
+
+```text
+set order-0 paid 0
+set order-1 packed 0
+set order-3 shipped 0
+exit
+```
+
+Run the plans and applies from terminal 2. Run the three get commands below
+after each apply. Clusterstat returns the applied revision and generation
+at `/api/v1/manifest` and per-node replica PIDs, engine revisions, readiness
+and recovery offsets at `/api/v1/manifest?node_id=shard-0-2-a`. Use the node
+IDs ending in `-b` and `-c` to inspect the other replicas.
+
+```sh
+dir=examples/final
+repl manifest plan  --current "$dir/base.yaml" --desired "$dir/selected.yaml"
+repl manifest apply --current "$dir/base.yaml" --desired "$dir/selected.yaml" --batch-size 1
+repl manifest plan  --current "$dir/selected.yaml" --desired "$dir/column.yaml"
+repl manifest apply --current "$dir/selected.yaml" --desired "$dir/column.yaml" --batch-size 1
+repl manifest apply --current "$dir/selected.yaml" --desired "$dir/column.yaml" --batch-size 1
+
+printf '%s\n' 'get order-0' 'get order-1' 'get order-3' exit | kvctl --address 127.0.0.1:9000
+```
+
+The first apply replaces shard-0/b and shard-1/c. The second replaces
+shard-0/c and shard-2/c. Repeating the second apply preserves the operation
+generation and all nine PIDs.
+
+Stop the demo with Ctrl+C in terminal 1. Run `make demo-final` again to recover
+the data and rollout state from `.demo-data/final/`. The launcher prints the
+coordinator's current revision and any saved operation. Once the rollout to
+`column.yaml` is complete, restore the initial settings explicitly for the next demo.
+
+```sh
+repl manifest apply --current examples/final/column.yaml --desired examples/final/base.yaml --batch-size 1
+```
+
 ## Development
 
 Go and [Buf](https://buf.build/docs/cli/) are required. Generator versions are

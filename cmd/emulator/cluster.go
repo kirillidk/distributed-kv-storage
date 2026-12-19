@@ -5,6 +5,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	kvv1 "github.com/kirillidk/distributed-kv-storage/api/gen/go/kv/v1"
 	"github.com/kirillidk/distributed-kv-storage/internal/manifest"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -71,23 +73,36 @@ type event struct {
 	Text string    `json:"text"`
 }
 
+const directPeersMessage = "Изоляция сети недоступна при прямых соединениях между узлами"
+
+type clusterOptions struct {
+	directPeers   bool
+	proxyAddress  string
+	stateDir      string
+	manifestToken string
+	endpoints     []string
+}
+
 type cluster struct {
-	mu         sync.Mutex
-	controlMu  sync.Mutex
-	ctx        context.Context
-	busy       bool
-	proof      proofState
-	keyCount   int
-	valueBytes int
-	activeLoad int
-	nodes      []node
-	links      []*link
-	shards     []*shard
-	events     []event
-	replBin    string
-	rate       int
-	workers    sync.WaitGroup
-	cancel     context.CancelFunc
+	clusterOptions
+	writeConn   *grpc.ClientConn
+	writeClient kvv1.KVServiceClient
+	mu          sync.Mutex
+	controlMu   sync.Mutex
+	ctx         context.Context
+	busy        bool
+	proof       proofState
+	keyCount    int
+	valueBytes  int
+	activeLoad  int
+	nodes       []node
+	links       []*link
+	shards      []*shard
+	events      []event
+	replBin     string
+	rate        int
+	workers     sync.WaitGroup
+	cancel      context.CancelFunc
 }
 
 func (c *cluster) log(message string) {
@@ -97,9 +112,9 @@ func (c *cluster) log(message string) {
 	}
 }
 
-func newCluster(dir, replBin, manifestPath string) (*cluster, error) {
+func newCluster(dir, replBin, manifestPath string, options clusterOptions) (*cluster, error) {
 	ctx, cancel := context.WithCancel(context.Background())
-	c := &cluster{replBin: replBin, cancel: cancel, ctx: ctx, keyCount: 256, valueBytes: 256}
+	c := &cluster{clusterOptions: options, replBin: replBin, cancel: cancel, ctx: ctx, keyCount: 256, valueBytes: 256}
 	err := c.configure(dir, manifestPath)
 	if err == nil {
 		for i := range c.nodes {
@@ -144,10 +159,23 @@ func (c *cluster) configure(dir, manifestPath string) error {
 		return nil
 	}
 
+	for _, addr := range c.endpoints {
+		if err := reserve(addr); err != nil {
+			return err
+		}
+	}
+
 	c.nodes = make([]node, len(topology.Nodes))
 	c.links = []*link{}
 	index := make(map[string]int)
 	connect := grpc.WithTransportCredentials(insecure.NewCredentials())
+	if c.proxyAddress != "" {
+		c.writeConn, err = grpc.NewClient(c.proxyAddress, connect, grpc.WithDisableRetry())
+		if err != nil {
+			return err
+		}
+		c.writeClient = kvv1.NewKVServiceClient(c.writeConn)
+	}
 	for i, entry := range topology.Nodes {
 		addr := entry.Repl.ConnectAddr
 		if addr != entry.Repl.ListenAddr {
@@ -191,33 +219,53 @@ func (c *cluster) configure(dir, manifestPath string) error {
 		}
 	}
 
-	// Only remote repl addresses differ between the temporary node views.
+	// A node pair shares one link across all its common shards.
 	routes := make([]map[int]string, len(c.nodes))
 	for i := range routes {
 		routes[i] = make(map[int]string)
 	}
-	// A node pair shares one transport across all its common shards.
 	for _, group := range c.shards {
 		for k, src := range group.Replicas {
 			for _, dst := range group.Replicas[k+1:] {
 				i, j := src.Node, dst.Node
-				if routes[i][j] != "" {
+				if _, exists := routes[i][j]; exists {
 					continue
 				}
-				fwd, err := newProxy(topology.Nodes[j].Repl.ListenAddr)
-				if err != nil {
-					return err
+				l := &link{A: i, B: j, Up: true}
+				if !c.directPeers {
+					l.forward, err = newProxy(topology.Nodes[j].Repl.ListenAddr)
+					if err != nil {
+						return err
+					}
+					l.reverse, err = newProxy(topology.Nodes[i].Repl.ListenAddr)
+					if err != nil {
+						l.forward.shutdown()
+						return err
+					}
+					routes[i][j], routes[j][i] = l.forward.Addr().String(), l.reverse.Addr().String()
+				} else {
+					routes[i][j], routes[j][i] = "", ""
 				}
-				rev, err := newProxy(topology.Nodes[i].Repl.ListenAddr)
-				if err != nil {
-					fwd.shutdown()
-					return err
-				}
-				c.links = append(c.links, &link{A: i, B: j, Up: true, forward: fwd, reverse: rev})
-				routes[i][j], routes[j][i] = fwd.Addr().String(), rev.Addr().String()
+				c.links = append(c.links, l)
 			}
 		}
 	}
+	if c.directPeers {
+		path := filepath.Join(dir, "cluster.yaml")
+		data, err := topology.ExpandedYAML()
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			return err
+		}
+		for i := range c.nodes {
+			c.nodes[i].manifest = path
+		}
+		return nil
+	}
+
+	// Only remote repl addresses differ between the temporary node views.
 	for i := range c.nodes {
 		for j, n := range topology.Nodes {
 			topology.Nodes[j].Repl.ConnectAddr = cmp.Or(routes[i][j], n.Repl.ListenAddr)
@@ -257,8 +305,16 @@ func (c *cluster) start(i int) error {
 	if err := c.ctx.Err(); err != nil {
 		return err
 	}
-	cmd := exec.Command(c.replBin, "--manifest", n.manifest, "--node-id", n.Name)
+	args := []string{"--manifest", n.manifest, "--node-id", n.Name}
+	if c.stateDir != "" {
+		// repl namespaces the persistent state files by node ID.
+		args = append(args, "--state-dir", c.stateDir)
+	}
+	cmd := exec.Command(c.replBin, args...)
 	cmd.Env = append(os.Environ(), "PATH="+filepath.Dir(c.replBin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if c.manifestToken != "" {
+		cmd.Env = append(cmd.Env, manifestTokenEnv+"="+c.manifestToken)
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
@@ -297,7 +353,10 @@ func (c *cluster) kill(i int) error {
 	return nil
 }
 
-func (c *cluster) setNetwork(i int, connected bool) {
+func (c *cluster) setNetwork(i int, connected bool) error {
+	if c.directPeers {
+		return errors.New(directPeersMessage)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.nodes[i].Isolated = !connected
@@ -315,6 +374,7 @@ func (c *cluster) setNetwork(i int, connected bool) {
 		}
 		c.log("Link " + c.nodes[l.A].Name + " <-> " + c.nodes[l.B].Name + action)
 	}
+	return nil
 }
 
 // Called with c.mu held, including on an unexpected supervisor exit.
@@ -332,13 +392,29 @@ func (c *cluster) clearNode(i int) {
 
 func (c *cluster) close() {
 	c.cancel()
+	// Let repl stop and reap its engines. Bound shutdown even if a child hangs.
+	c.mu.Lock()
 	for i := range c.nodes {
-		c.kill(i)
+		if cmd := c.nodes[i].cmd; cmd != nil {
+			_ = cmd.Process.Signal(syscall.SIGTERM)
+		}
 	}
+	c.mu.Unlock()
+	timer := time.AfterFunc(8*time.Second, func() {
+		for i := range c.nodes {
+			_ = c.kill(i)
+		}
+	})
 	c.workers.Wait()
+	timer.Stop()
 	for _, l := range c.links {
-		l.forward.shutdown()
-		l.reverse.shutdown()
+		if l.forward != nil {
+			l.forward.shutdown()
+			l.reverse.shutdown()
+		}
+	}
+	if c.writeConn != nil {
+		c.writeConn.Close()
 	}
 	for _, n := range c.nodes {
 		if n.repl != nil {

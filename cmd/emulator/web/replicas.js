@@ -139,7 +139,7 @@ const replicaTable = (() => {
     const fields = [
       ["Инстанс",n.name],["Колонка",r.column],
       ["Процесс",n.running ? "Запущен" : "Остановлен"],
-      ["Сеть",n.isolated ? "Изоляция" : "Подключена"],
+      ["Сеть",state.direct_peers ? "Прямые соединения · изоляция недоступна" : n.isolated ? "Изоляция" : "Подключена"],
       ["Реплика",!n.running ? "Недоступна" : !r.ready ? "Не готова" : r.leader ? "Лидер" : "Готова"],
       ["Применено",n.running && r.ready ? r.offset.toLocaleString("ru-RU")+" Б" : "—"]
     ];
@@ -150,7 +150,8 @@ const replicaTable = (() => {
     el("detail-network").textContent = n.isolated ? "Вернуть в сеть" : "Изолировать узел";
     el("detail-power").textContent = n.running ? "Остановить узел" : "Запустить узел";
     el("detail-power").className = n.running ? "danger" : "primary";
-    el("detail-network").disabled = el("detail-power").disabled = locked;
+    el("detail-network").disabled = locked || state.direct_peers;
+    el("detail-power").disabled = locked;
   }
 
   el("filter").oninput = () => { if (state) display(); };

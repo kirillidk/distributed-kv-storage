@@ -42,7 +42,9 @@ type proofState struct {
 func (c *cluster) restore() error {
 	var failures error
 	for i := range c.nodes {
-		c.setNetwork(i, true)
+		if !c.directPeers {
+			failures = errors.Join(failures, c.setNetwork(i, true))
+		}
 		failures = errors.Join(failures, c.start(i))
 	}
 	return failures
@@ -126,17 +128,8 @@ func (c *cluster) proveDurability(ctx context.Context) error {
 	for i, group := range c.shards {
 		key := exampleKey(fmt.Sprintf("demo/durable/%d", stamp), i, len(c.shards))
 		value := fmt.Sprintf("saved-%s-%d", group.ID, stamp)
-		writeCtx, stopWrite := context.WithTimeout(ctx, 10*time.Second)
-		var writeErr error
-		err := waitFor(writeCtx, func() bool {
-			call, cancel := context.WithTimeout(writeCtx, time.Second)
-			defer cancel()
-			writeErr = c.write(call, key, value)
-			return writeErr == nil
-		})
-		stopWrite()
-		if err != nil {
-			return fmt.Errorf("контрольная запись %s: %w", group.ID, errors.Join(err, writeErr))
+		if err := c.writeProofKey(ctx, group, key, value); err != nil {
+			return fmt.Errorf("контрольная запись %s: %w", group.ID, err)
 		}
 
 		results[i] = proofResult{Shard: group.ID, Key: key, Value: value}
@@ -196,6 +189,41 @@ func (c *cluster) proveDurability(ctx context.Context) error {
 	c.proof.Message = "Сохранность подтверждена на всех репликах после остановки всех узлов"
 	c.log("Durability verified on all replicas after a full cluster restart")
 	c.mu.Unlock()
+	return nil
+}
+
+// In proxy mode, wait for leadership before issuing the single write.
+func (c *cluster) writeProofKey(ctx context.Context, group *shard, key, value string) error {
+	wait, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	write := func() error {
+		call, cancel := context.WithTimeout(wait, time.Second)
+		defer cancel()
+		return c.write(call, key, value)
+	}
+	if c.writeClient != nil {
+		if err := waitFor(wait, func() bool {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			for _, r := range group.Replicas {
+				if r.Ready && r.Leader {
+					return true
+				}
+			}
+			return false
+		}); err != nil {
+			return err
+		}
+		return write()
+	}
+	var writeErr error
+	err := waitFor(wait, func() bool {
+		writeErr = write()
+		return writeErr == nil
+	})
+	if err != nil {
+		return errors.Join(err, writeErr)
+	}
 	return nil
 }
 

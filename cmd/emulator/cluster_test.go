@@ -179,7 +179,7 @@ func TestDemoFailoverAndRecovery(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build demo processes: %s: %v", out, err)
 	}
-	c, err := newCluster(t.TempDir(), filepath.Join(bin, "repl"), testManifest(t))
+	c, err := newCluster(t.TempDir(), filepath.Join(bin, "repl"), testManifest(t), clusterOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

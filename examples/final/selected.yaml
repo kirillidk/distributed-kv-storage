@@ -1,0 +1,32 @@
+version: 1
+cluster_id: final
+engines_per_node: 3
+
+defaults:
+  listen_host: 127.0.0.1
+  data_dir: ".demo-data/final/{node_id}/{shard_id}"
+  restart_delay: 1s
+  shutdown_timeout: 2s
+
+engine_profiles:
+  standard:
+    command: [kv-engine, --host, "{listen_host}", --port, "{engine_port}", --metrics-listen, "127.0.0.1:0"]
+  alternate:
+    command: [kv-engine, --host, "{listen_host}", --port, "{engine_port}", --metrics-listen, "{metrics_listen_addr}"]
+
+nodes:
+  shard-0-2-a: {connect_host: 127.0.0.1, repl_port: 17001, engine_port: 18010, metrics_port: 19010}
+  shard-0-2-b: {connect_host: 127.0.0.1, repl_port: 17002, engine_port: 18020, metrics_port: 19020}
+  shard-0-2-c: {connect_host: 127.0.0.1, repl_port: 17003, engine_port: 18030, metrics_port: 19030}
+
+shard_sets:
+  - ids: {prefix: shard-, count: 3}
+    profile: standard
+    columns:
+      a: {}
+      b:
+        replica_overrides:
+          shard-0: {profile: alternate}
+      c:
+        replica_overrides:
+          shard-1: {profile: alternate}
