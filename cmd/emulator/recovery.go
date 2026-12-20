@@ -143,11 +143,12 @@ func (c *cluster) proveDurability(ctx context.Context) error {
 	// Engine offsets measure applied payload bytes, independently of WAL framing.
 	// Capture the largest applied offset per shard before the cold restart.
 	targets := make(map[string]uint64, len(c.shards))
-	for _, replica := range c.recoveryProgress(ctx, nil) {
+	// Use the last successful poll. A fresh RPC can fail and lose the target.
+	c.mu.Lock()
+	for _, replica := range c.proof.Recovery {
 		targets[replica.Shard] = max(targets[replica.Shard], replica.Applied)
 	}
 
-	c.mu.Lock()
 	c.proof.Results = results
 	c.proof.Stage = "stopping"
 	c.proof.Message = "Контрольные записи подтверждены. Останавливаем все процессы узлов"
@@ -269,7 +270,7 @@ func (c *cluster) recoveryProgress(ctx context.Context, targets map[string]uint6
 				}
 				row.Applied = offset.GetOffset()
 				ready, err := health.NewHealthClient(r.engine).Check(call, &health.HealthCheckRequest{})
-				row.Ready = err == nil && ready.GetStatus() == health.HealthCheckResponse_SERVING
+				row.Ready = err == nil && ready.GetStatus() == health.HealthCheckResponse_SERVING && row.Applied >= row.Target
 				row.Code = status.Code(err).String()
 			})
 		}

@@ -316,7 +316,11 @@ func (d *finalDemo) readyState(ctx context.Context, client *http.Client) (*replv
 			if state.GetCurrentRevision() != op.GetRevision() {
 				return nil, fmt.Errorf("completed operation revision %q differs from applied revision %q", op.GetRevision(), state.GetCurrentRevision())
 			}
-		case replv1.ManifestOperationPhase_MANIFEST_OPERATION_PHASE_RUNNING, replv1.ManifestOperationPhase_MANIFEST_OPERATION_PHASE_FAILED:
+		case replv1.ManifestOperationPhase_MANIFEST_OPERATION_PHASE_RUNNING:
+			// All engines can be ready between batches, but the coordinator
+			// cannot accept the next rollout until this one finishes.
+			return nil, fmt.Errorf("rollout %s still running (%d/%d)", op.GetRevision(), op.GetCompleted(), op.GetTotal())
+		case replv1.ManifestOperationPhase_MANIFEST_OPERATION_PHASE_FAILED:
 			desired = d.revisions[op.GetRevision()]
 			if desired == nil {
 				return nil, fmt.Errorf("unknown rollout revision %q from coordinator", op.GetRevision())
@@ -355,7 +359,11 @@ func (d *finalDemo) readyState(ctx context.Context, client *http.Client) (*replv
 }
 
 func (d *finalDemo) printReady(host string, state *replv1.GetManifestStatusResponse) {
-	log.Printf("Final demo ready (9/9 replicas): http://%s/#replicas", host)
+	if op := state.GetOperation(); op.GetPhase() == replv1.ManifestOperationPhase_MANIFEST_OPERATION_PHASE_FAILED {
+		log.Printf("Rollout failed on %s/%s: %s. Inspect http://%s/#replicas and retry the same apply", op.GetFailedNodeId(), op.GetFailedShardId(), op.GetError(), host)
+	} else {
+		log.Printf("Final demo ready (9/9 replicas): http://%s/#replicas", host)
+	}
 	log.Printf("clusterstat: http://%s/", d.statAddress)
 	log.Printf("Current manifest revision %s", state.GetCurrentRevision())
 	if op := state.GetOperation(); op != nil {

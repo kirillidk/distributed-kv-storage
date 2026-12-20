@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 func TestDirectPeerManifest(t *testing.T) {
@@ -488,4 +490,47 @@ func TestFinalDemoRollout(t *testing.T) {
 		require.Equal(t, "paid", row.Value)
 	}
 	stop()
+}
+
+func TestFinalDemoWaitsForResumedRollout(t *testing.T) {
+	f := newFinalFixture(t)
+	d := finalDemo{statAddress: f.stat, dataDir: f.dir}
+	require.NoError(t, d.configure(f.paths["base"], &clusterOptions{directPeers: true, proxyAddress: f.proxy}))
+	base, selected := f.manifests["base"], f.manifests["selected"]
+	// Between batches all nine engines can be ready, but only the first
+	// target has been replaced. The operator must wait before the next apply.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		node := r.URL.Query().Get("node_id")
+		state := &replv1.GetManifestStatusResponse{NodeId: node, TopologyRevision: base.TopologyRevision()}
+		if node == "" {
+			state.NodeId = base.Coordinator()
+			state.CurrentRevision = base.Revision()
+			state.Operation = &replv1.ManifestOperation{
+				Phase:    replv1.ManifestOperationPhase_MANIFEST_OPERATION_PHASE_RUNNING,
+				Revision: selected.Revision(), Generation: 1, Completed: 1, Total: 2,
+			}
+		} else {
+			for _, replica := range base.LocalReplicas(node) {
+				id := replicaID{node, replica.Shard.ShardID}
+				revision := replica.Engine.Revision()
+				if id == (replicaID{"shard-0-2-b", "shard-0"}) {
+					revision = d.revisions[selected.Revision()][id]
+				}
+				state.Replicas = append(state.Replicas, &replv1.ManifestReplicaStatus{
+					ShardId: id.shard, ColumnId: node[len(node)-1:], Pid: 1, Ready: true,
+					LeaderId: base.Coordinator(), HasQuorum: node == base.Coordinator(), EngineRevision: revision,
+				})
+			}
+		}
+		body, err := protojson.Marshal(state)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write(body)
+	}))
+	defer server.Close()
+	d.statAddress = server.Listener.Addr().String()
+	_, err := d.readyState(t.Context(), server.Client())
+	require.ErrorContains(t, err, "1/2")
 }

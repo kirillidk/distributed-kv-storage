@@ -105,3 +105,19 @@ func TestRecoveryStopsWhenReplayStalls(t *testing.T) {
 		t.Fatal("lost the last replica recovery status")
 	}
 }
+
+func TestRecoveryRequiresTargetEvenWhenKeyMatches(t *testing.T) {
+	// This engine serves the proof key at offset 8 but never reaches the
+	// committed position observed on another replica before the restart.
+	c := recoveryCluster(t, 8)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	err := c.waitForRecovery(ctx, []proofResult{{Shard: "shard-a", Key: "key", Value: "persisted"}}, map[string]uint64{"shard-a": 9}, 250*time.Millisecond)
+	if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		t.Fatalf("want a stalled replay at 8/9, got %v", err)
+	}
+	row := c.proof.Recovery[0]
+	if row.Applied != 8 || row.Target != 9 || row.Ready {
+		t.Fatalf("unexpected progress: %+v", row)
+	}
+}

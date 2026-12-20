@@ -199,12 +199,14 @@ func run(ctx context.Context, port int, manifestPath string, options clusterOpti
 	var proxyDone, statDone <-chan struct{}
 	var proxy, stat *demoProcess
 	if final != nil {
-		proxy, err = startDemoProcess("grpc-proxy", "--manifest", manifestPath, "--listen", options.proxyAddress)
+		// Direct peers share one expanded snapshot for the lifetime of this run.
+		snapshot := c.nodes[0].manifest
+		proxy, err = startDemoProcess("grpc-proxy", "--manifest", snapshot, "--listen", options.proxyAddress)
 		if err != nil {
 			return err
 		}
 		defer proxy.stop()
-		stat, err = startDemoProcess("clusterstat", "--manifest", manifestPath, "--listen", final.statAddress)
+		stat, err = startDemoProcess("clusterstat", "--manifest", snapshot, "--listen", final.statAddress)
 		if err != nil {
 			return err
 		}

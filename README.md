@@ -155,7 +155,7 @@ The multi-host [cluster example](examples/cluster.yaml) requires separate hosts.
 
 Run from the repository root. The emulator starts three nodes with three
 shards and serves the [replica table](http://127.0.0.1:8090/#replicas).
-[Clusterstat](http://127.0.0.1:8080/) shows the live manifest status.
+[Clusterstat](http://127.0.0.1:8080/api/v1/manifest) shows the live manifest status.
 The emulator's write button and load generator use grpc-proxy on port 9000.
 The comparison tool reads each replica directly. Network isolation is disabled
 because the nodes connect directly and share one manifest. The node stop,
@@ -207,8 +207,11 @@ generation and all nine PIDs.
 
 Stop the demo with Ctrl+C in terminal 1. Run `make demo-final` again to recover
 the data and rollout state from `.demo-data/final/`. The launcher prints the
-coordinator's current revision and any saved operation. Once the rollout to
-`column.yaml` is complete, restore the initial settings explicitly for the next demo.
+coordinator's current revision and any saved operation. If a rollout resumes,
+wait for it to finish before starting the next one. If it fails, inspect the
+reported replica, resolve the error and repeat the same apply command.
+Once the rollout to `column.yaml` is complete, restore the initial settings
+explicitly for the next demo.
 
 ```sh
 repl manifest apply --current examples/final/column.yaml --desired examples/final/base.yaml --batch-size 1
