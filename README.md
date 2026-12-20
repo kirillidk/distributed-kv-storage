@@ -171,7 +171,7 @@ Terminal 2, once the launcher reports nine ready replicas
 
 ```sh
 export PATH="$PWD/.demo-bin:$PATH"
-export REPL_MANIFEST_TOKEN="$(cat .demo-data/final/manifest-token)"
+export REPL_MANIFEST_TOKEN="$(cat .demo-data/final-compression/manifest-token)"
 kvctl --address 127.0.0.1:9000
 ```
 
@@ -206,7 +206,7 @@ shard-0/c and shard-2/c. Repeating the second apply preserves the operation
 generation and all nine PIDs.
 
 Stop the demo with Ctrl+C in terminal 1. Run `make demo-final` again to recover
-the data and rollout state from `.demo-data/final/`. The launcher prints the
+the data and rollout state from `.demo-data/final-compression/`. The launcher prints the
 coordinator's current revision and any saved operation. If a rollout resumes,
 wait for it to finish before starting the next one. If it fails, inspect the
 reported replica, resolve the error and repeat the same apply command.
@@ -216,6 +216,61 @@ explicitly for the next demo.
 ```sh
 repl manifest apply --current examples/final/column.yaml --desired examples/final/base.yaml --batch-size 1
 ```
+
+
+### Engine memory and value compression
+
+`kv-engine --memory-limit-mib 128 --value-compression flate` sets a soft Go
+runtime limit and uses DEFLATE for values of at least 1,024 bytes when it
+reduces their size. The default compression mode is `none`. Omitting the
+limit keeps the Go process setting, including `GOMEMLIMIT`. The limit affects
+the runtime's garbage collection and has no eviction policy.
+
+The final demo uses 64 MiB and `none` on A, and starts B and C at 128 MiB
+and `none`. The selected replicas switch to `flate` at 128 MiB during
+the rollout. All profiles expose metrics on the assigned loopback ports.
+
+Before applying `selected.yaml`, check the key route and load a compressible
+JSON value through the proxy.
+
+```sh
+curl -fsS 'http://127.0.0.1:8090/api/key?key=demo-json-0'
+python3 - <<'PY' | kvctl --address 127.0.0.1:9000
+import json
+value = json.dumps({"records": ["order:paid;" * 744]}, separators=(",", ":"))
+print("set demo-json-0 " + json.dumps(value) + " 0")
+print("exit")
+PY
+```
+
+Pause the load generator after the first apply. Check for equal
+`applied_offset` on B and C in clusterstat, then compare their metrics
+and verify the 64 MiB limit on A.
+
+```sh
+for port in 19010 19020 19030; do
+  curl -fsS "http://127.0.0.1:$port/metrics" |
+    grep -E '^(kvengine_(value_(logical|stored)_bytes|memory_limit_bytes|build_info)|process_resident_memory_bytes)'
+done
+```
+
+`kvengine_value_logical_bytes` and `kvengine_value_stored_bytes` count
+only value bytes in physical entries, including expired entries that still
+occupy storage. They exclude keys and metadata. `process_resident_memory_bytes`
+reports RSS where supported. `kvengine_memory_limit_bytes` reports the runtime
+limit in bytes, with MaxInt64 (9,223,372,036,854,775,807, rounded in the
+Prometheus sample) representing the unlimited default. In
+`kvengine_build_info{version,compression}`, the build version comes from the
+module version or VCS revision and is `unknown` when metadata is unavailable.
+
+The engine command changes produce new manifest revisions. The updated demo
+starts with separate WAL, rollout state and token in
+`.demo-data/final-compression/`. To return to the older profile demo and its
+data, stop the updated demo and use the older sources with the complete
+`.demo-data/final/` directory. For a clean run, use a temporary source copy
+with its own empty demo data directory. The WAL format is shared across
+compression modes, and each restart rebuilds the in-memory representation
+from committed events.
 
 ## Development
 

@@ -61,6 +61,7 @@ type finalFixture struct {
 	paths           map[string]string
 	manifests       map[string]*manifest.Manifest
 	ui, proxy, stat string
+	metrics         map[replicaID]string
 	ports           []string
 }
 
@@ -92,7 +93,8 @@ func newFinalFixture(t *testing.T) finalFixture {
 	}
 	f.ui, f.proxy, f.stat = reserve(), reserve(), reserve()
 	nodes := map[string]string{}
-	engines, metrics := map[replicaID]string{}, map[replicaID]string{}
+	engines := make(map[replicaID]string)
+	f.metrics = make(map[replicaID]string)
 	for _, name := range []string{"base", "selected", "column"} {
 		m, err := manifest.Load("../../examples/final/" + name + ".yaml")
 		require.NoError(t, err)
@@ -119,12 +121,10 @@ func newFinalFixture(t *testing.T) finalFixture {
 					case "--port":
 						r.Engine.Command[j+1] = port
 					case "--metrics-listen":
-						if r.Engine.Command[j+1] != "127.0.0.1:0" {
-							if metrics[id] == "" {
-								metrics[id] = reserve()
-							}
-							r.Engine.Command[j+1] = metrics[id]
+						if f.metrics[id] == "" {
+							f.metrics[id] = reserve()
 						}
+						r.Engine.Command[j+1] = f.metrics[id]
 					}
 				}
 			}
@@ -333,10 +333,16 @@ func TestFinalDemoRollout(t *testing.T) {
 	require.Contains(t, logs, "Unauthenticated")
 
 	action("{\"action\":\"write\",\"key\":\"from-ui\",\"value\":\"proxied\"}", http.StatusOK)
-	keys := []struct{ key, value string }{{"order-0", "paid"}, {"order-1", "packed"}, {"order-3", "shipped"}, {"from-ui", "proxied"}}
+	payload := "{\"records\":[\"" + strings.Repeat("order:paid;", 744) + "\"]}"
+	keys := []struct{ key, value string }{
+		{"order-0", "paid"}, {"order-1", "packed"}, {"order-3", "shipped"}, {"from-ui", "proxied"}, {"demo-json-0", payload},
+	}
+	require.Zero(t, sharding.ForKey([]byte("demo-json-0"), 3))
 	shards := make(map[uint32]bool)
-	for _, item := range keys[:3] {
-		shards[sharding.ForKey([]byte(item.key), 3)] = true
+	for i, item := range keys {
+		if i < 3 {
+			shards[sharding.ForKey([]byte(item.key), 3)] = true
+		}
 		wait("write "+item.key, func(c *assert.CollectT) {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
@@ -373,6 +379,28 @@ func TestFinalDemoRollout(t *testing.T) {
 		require.FailNow(c, "no acknowledged load writes")
 	})
 
+	readMetrics := func(c *assert.CollectT, node string) map[string]float64 {
+		id := replicaID{node, "shard-0"}
+		res, err := client.Get("http://" + f.metrics[id] + "/metrics")
+		require.NoError(c, err)
+		defer res.Body.Close()
+		require.Equal(c, http.StatusOK, res.StatusCode)
+		body, err := io.ReadAll(res.Body)
+		require.NoError(c, err)
+		metrics := make(map[string]float64)
+		for _, line := range strings.Split(string(body), "\n") {
+			if strings.HasPrefix(line, "kvengine_") {
+				name, value, ok := strings.Cut(line, " ")
+				if ok {
+					parsed, err := strconv.ParseFloat(value, 64)
+					require.NoError(c, err)
+					metrics[name] = parsed
+				}
+			}
+		}
+		return metrics
+	}
+
 	previous := initial
 	for _, step := range []struct {
 		current, desired string
@@ -395,8 +423,24 @@ func TestFinalDemoRollout(t *testing.T) {
 		require.ElementsMatch(t, step.changed, changed)
 		checkKeys()
 		previous = next
+		if step.desired == "selected" {
+			action("{\"action\":\"load\",\"rate\":0}", http.StatusOK)
+			wait("replicas with the same data report different stored sizes", func(c *assert.CollectT) {
+				a := readMetrics(c, "shard-0-2-a")
+				b := readMetrics(c, "shard-0-2-b")
+				cMetrics := readMetrics(c, "shard-0-2-c")
+				require.Equal(c, float64(64<<20), a["kvengine_memory_limit_bytes"])
+				require.Equal(c, float64(128<<20), b["kvengine_memory_limit_bytes"])
+				require.Equal(c, float64(128<<20), cMetrics["kvengine_memory_limit_bytes"])
+				require.Positive(c, b["kvengine_applied_offset_bytes"])
+				require.Equal(c, b["kvengine_applied_offset_bytes"], cMetrics["kvengine_applied_offset_bytes"])
+				require.GreaterOrEqual(c, b["kvengine_value_logical_bytes"], float64(len(payload)))
+				require.Equal(c, b["kvengine_value_logical_bytes"], cMetrics["kvengine_value_logical_bytes"])
+				require.Equal(c, cMetrics["kvengine_value_logical_bytes"], cMetrics["kvengine_value_stored_bytes"])
+				require.Less(c, b["kvengine_value_stored_bytes"], cMetrics["kvengine_value_stored_bytes"])
+			})
+		}
 	}
-	action("{\"action\":\"load\",\"rate\":0}", http.StatusOK)
 	stop()
 	for _, pid := range previous {
 		require.ErrorIs(t, syscall.Kill(int(pid), 0), syscall.ESRCH)

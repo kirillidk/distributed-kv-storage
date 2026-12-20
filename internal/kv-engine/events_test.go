@@ -220,7 +220,7 @@ func TestFailedExtendedProposalsDoNotChangeStorage(t *testing.T) {
 			t.Fatalf("method %d: %v", i, err)
 		}
 	}
-	if calls != len(checks) || s.appliedOffset != 0 || len(storage.values) != 1 || storage.values["key"] != (StorageEntry{value: "5", expiresAt: 1060}) {
+	if calls != len(checks) || s.appliedOffset != 0 || len(storage.values) != 1 || storage.values["key"] != (StorageEntry{value: storedValue{data: "5", logicalSize: 1}, expiresAt: 1060}) {
 		t.Fatal("failed proposal changed storage or skipped Propose")
 	}
 }

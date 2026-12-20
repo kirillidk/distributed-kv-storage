@@ -14,7 +14,7 @@ demo:
 
 demo-final:
 	go build -o .demo-bin/ ./cmd/emulator ./cmd/repl ./cmd/kv-engine ./cmd/grpc-proxy ./cmd/clusterstat ./cmd/kvctl
-	./.demo-bin/emulator --final --direct-peers --proxy-address 127.0.0.1:9000 --manifest examples/final/base.yaml
+	./.demo-bin/emulator --final --direct-peers --proxy-address 127.0.0.1:9000 --final-data-dir .demo-data/final-compression --manifest examples/final/base.yaml
 
 ci: lint check-generated vet test
 

@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"testing"
@@ -101,7 +102,7 @@ func assertCounterVec(t *testing.T, m *metrics, name string, labels map[string]s
 }
 
 func TestMetricsExposesAllMetrics(t *testing.T) {
-	m := newMetrics()
+	m := newMetrics(nil)
 	m.setReadiness(true)
 	m.appliedOffset.Set(42)
 	m.entriesCount.Set(7)
@@ -115,6 +116,10 @@ func TestMetricsExposesAllMetrics(t *testing.T) {
 		"kvengine_readiness",
 		"kvengine_applied_offset_bytes",
 		"kvengine_entries_count",
+		"kvengine_value_logical_bytes",
+		"kvengine_value_stored_bytes",
+		"kvengine_memory_limit_bytes",
+		"kvengine_build_info",
 		"kvengine_get_hits_total",
 		"kvengine_get_misses_total",
 		"kvengine_request_count_total",
@@ -128,6 +133,13 @@ func TestMetricsExposesAllMetrics(t *testing.T) {
 	assertGauge(t, m, "kvengine_readiness", 1)
 	assertGauge(t, m, "kvengine_applied_offset_bytes", 42)
 	assertGauge(t, m, "kvengine_entries_count", 7)
+	assertGauge(t, m, "kvengine_value_logical_bytes", 0)
+	assertGauge(t, m, "kvengine_value_stored_bytes", 0)
+	assertGauge(t, m, "kvengine_memory_limit_bytes", float64(debug.SetMemoryLimit(-1)))
+	info := metricWithLabels(t, m, "kvengine_build_info", map[string]string{"version": buildVersion(), "compression": "none"})
+	if info.GetGauge().GetValue() != 1 {
+		t.Fatal("missing active build and compression mode")
+	}
 	assertCounterVec(t, m, "kvengine_get_hits_total", map[string]string{"method": "Get"}, 1)
 	assertCounterVec(t, m, "kvengine_get_misses_total", map[string]string{"method": "Get"}, 1)
 	assertCounterVec(t, m, "kvengine_request_count_total", map[string]string{
@@ -457,7 +469,7 @@ func TestMetricsRecoveryRejectionsAreLabeledUnavailable(t *testing.T) {
 }
 
 func TestMetricsHTTPExposure(t *testing.T) {
-	m := newMetrics()
+	m := newMetrics(nil)
 	m.setReadiness(true)
 	m.entriesCount.Set(3)
 	m.logSuccess("Get")
@@ -499,7 +511,7 @@ func TestMetricsServerServesMetrics(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m := newMetrics()
+	m := newMetrics(nil)
 	m.setReadiness(true)
 	srv := m.startMetricsServer(addr)
 	defer srv.Close()

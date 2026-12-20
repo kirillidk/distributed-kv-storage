@@ -1,10 +1,14 @@
 package main
 
 import (
+	"errors"
 	"flag"
+	"fmt"
 	"log"
+	"math"
 	"net"
 	"os"
+	"runtime/debug"
 	"strconv"
 
 	replv1 "github.com/kirillidk/distributed-kv-storage/api/gen/go/repl/v1"
@@ -14,25 +18,70 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 )
 
-var (
-	port        = flag.Int("port", 50052, "port number")
-	host        = flag.String("host", "", "gRPC listen host (default: all interfaces)")
-	replAddr    = flag.String("repl-addr", os.Getenv("REPL_CONNECT_ADDR"), "local repl address for durable proposals")
-	metricsAddr = flag.String("metrics-listen", ":2112", "metrics server address")
-)
+const bytesPerMiB = 1 << 20
+
+type engineConfig struct {
+	port        int
+	host        string
+	replAddr    string
+	metricsAddr string
+	compression string
+	memoryLimit int64
+}
+
+func parseEngineConfig(args []string) (engineConfig, error) {
+	var cfg engineConfig
+	flags := flag.NewFlagSet("kv-engine", flag.ContinueOnError)
+	flags.IntVar(&cfg.port, "port", 50052, "port number")
+	flags.StringVar(&cfg.host, "host", "", "gRPC listen host (default: all interfaces)")
+	flags.StringVar(&cfg.replAddr, "repl-addr", os.Getenv("REPL_CONNECT_ADDR"), "local repl address for durable proposals")
+	flags.StringVar(&cfg.metricsAddr, "metrics-listen", ":2112", "metrics server address")
+	flags.StringVar(&cfg.compression, "value-compression", string(kvengine.CompressionNone), "value storage mode: none or flate")
+	flags.Func("memory-limit-mib", "soft Go memory limit in MiB (defaults to GOMEMLIMIT)", func(value string) error {
+		n, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || n <= 0 || n > math.MaxInt64/bytesPerMiB {
+			return fmt.Errorf("expected a positive integer MiB value no greater than %d", math.MaxInt64/bytesPerMiB)
+		}
+		cfg.memoryLimit = n * bytesPerMiB
+		return nil
+	})
+	err := flags.Parse(args)
+	return cfg, err
+}
+
+func (cfg engineConfig) createStorage() (kvengine.Storage, error) {
+	storage, err := kvengine.CreateMemoryStorageWithCompression(kvengine.ValueCompression(cfg.compression))
+	if err != nil {
+		return nil, err
+	}
+	if cfg.memoryLimit != 0 {
+		debug.SetMemoryLimit(cfg.memoryLimit)
+	}
+	return storage, nil
+}
 
 func main() {
-	flag.Parse()
+	cfg, err := parseEngineConfig(os.Args[1:])
+	if errors.Is(err, flag.ErrHelp) {
+		return
+	}
+	if err != nil {
+		os.Exit(2)
+	}
+	storage, err := cfg.createStorage()
+	if err != nil {
+		log.Fatal(err)
+	}
 	var proposer replv1.ReplServiceClient
-	if *replAddr != "" {
-		conn, err := grpc.NewClient(*replAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if cfg.replAddr != "" {
+		conn, err := grpc.NewClient(cfg.replAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 		if err != nil {
 			log.Fatal(err)
 		}
 		defer conn.Close()
 		proposer = replv1.NewReplServiceClient(conn)
 	}
-	server, err := kvengine.CreateShardServer(kvengine.CreateMemoryStorage(), proposer, sharding.Assignment{
+	server, err := kvengine.CreateShardServer(storage, proposer, sharding.Assignment{
 		ClusterID: os.Getenv("KV_CLUSTER_ID"),
 		ShardID:   os.Getenv("KV_SHARD_ID"),
 		Index:     shardSetting("KV_SHARD_INDEX", 0),
@@ -41,7 +90,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	server.RunServerAt(net.JoinHostPort(*host, strconv.Itoa(*port)), *metricsAddr)
+	server.RunServerAt(net.JoinHostPort(cfg.host, strconv.Itoa(cfg.port)), cfg.metricsAddr)
 }
 
 func shardSetting(name string, fallback uint32) uint32 {
