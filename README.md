@@ -310,6 +310,62 @@ The final demo uses `.demo-data/final-compression/`. Keep the older
 `--final`. Ordinary `make demo` keeps its network isolation controls and its
 existing route.
 
+## Docker demo with kvctl
+
+From the repository root, build the CLI and start the three-node Docker Compose
+demo. Docker Engine and the Compose plugin are required for deployment.
+Manifest validation, expansion and Compose rendering work offline.
+
+```sh
+go build -o .demo-bin/kvctl ./cmd/kvctl
+export PATH="$PWD/.demo-bin:$PATH"
+dir=examples/docker
+
+kvctl manifest validate -f "$dir/cluster.yaml"
+kvctl manifest expand -f "$dir/cluster.yaml"
+kvctl cluster render -f "$dir/cluster.yaml" | docker compose -f - config --quiet
+kvctl cluster up -f "$dir/cluster.yaml"
+kvctl cluster status demo
+kvctl --cluster demo set order-0 "paid now" 0
+kvctl --cluster demo set order-4 "packed" 0
+kvctl --cluster demo get order-0
+kvctl --cluster demo get order-4
+kvctl -i --cluster demo
+```
+
+Use `exit` to leave the session. The original `kvctl --address HOST:PORT`
+also opens a session and accepts one-shot commands with the same flag.
+Compose publishes only the proxy and clusterstat on loopback. If the
+process-based demo is running on the same host, pass unused ports on the
+first `up`, for example `--proxy-port 19000 --clusterstat-port 18080`.
+
+```sh
+kvctl manifest plan -f "$dir/selected.yaml"
+kvctl manifest apply -f "$dir/selected.yaml" --batch-size 1
+kvctl manifest apply -f "$dir/column.yaml" --batch-size 1
+kvctl manifest apply -f "$dir/column.yaml" --batch-size 1
+kvctl cluster logs demo --node shard-0-1-b
+kvctl cluster down demo
+kvctl cluster list
+kvctl cluster up -f "$dir/column.yaml"
+kvctl --cluster demo get order-0
+kvctl --cluster demo get order-4
+```
+
+The first apply replaces the engine for `shard-0` on B. The second replaces
+the remaining B engine. Repeating the same apply produces zero replacements.
+`down` removes the containers and network while preserving node volumes
+and the confirmed manifest. The final `up` reuses the original host ports.
+A pending manifest is kept until the coordinator confirms its revision.
+
+Deployment state lives in `~/.kvctl/clusters/`. Set `KVCTL_HOME` to use a
+separate state directory. `cluster list` reports the last recorded lifecycle
+state. Use `cluster status ID` to query the running containers and replicas.
+
+To remove this deployment and its data, run `kvctl cluster destroy demo`
+and type the cluster ID when prompted. Use `--yes` for a noninteractive
+invocation.
+
 ## Development
 
 Go and [Buf](https://buf.build/docs/cli/) are required. Generator versions are

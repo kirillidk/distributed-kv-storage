@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -79,7 +78,7 @@ func runManifestChange(ctx context.Context, action string, args []string, out io
 		return err
 	}
 	if action == "plan" {
-		_, err := io.WriteString(out, formatEnginePlan(changes))
+		_, err := io.WriteString(out, manifest.FormatPlan(changes))
 		return err
 	}
 	wait, cancel := context.WithTimeout(ctx, timeout)
@@ -88,30 +87,4 @@ func runManifestChange(ctx context.Context, action string, args []string, out io
 		phase := strings.ToLower(strings.TrimPrefix(op.Phase.String(), "MANIFEST_OPERATION_PHASE_"))
 		fmt.Fprintf(out, "revision %s generation %d %s (%d/%d)\n", op.Revision, op.Generation, phase, op.Completed, op.Total)
 	})
-}
-
-func formatEnginePlan(changes []manifest.EngineChange) string {
-	var output strings.Builder
-	restarts := 0
-	for _, change := range changes {
-		restart := change.Restart()
-		fmt.Fprintf(&output, "shard_id=%q column=%q node_id=%q restart=%t\n", change.ShardID, change.ColumnID, change.NodeID, restart)
-		if restart {
-			restarts++
-			if change.Current.Command[0] != change.Desired.Command[0] {
-				fmt.Fprintf(&output, "  executable %q -> %q\n", change.Current.Command[0], change.Desired.Command[0])
-			}
-			if !slices.Equal(change.Current.Command[1:], change.Desired.Command[1:]) {
-				fmt.Fprintf(&output, "  argv %q -> %q\n", change.Current.Command[1:], change.Desired.Command[1:])
-			}
-		}
-		if change.Current.RestartDelay != change.Desired.RestartDelay {
-			fmt.Fprintf(&output, "  restart_delay %s -> %s\n", change.Current.RestartDelay, change.Desired.RestartDelay)
-		}
-		if change.Current.ShutdownTimeout != change.Desired.ShutdownTimeout {
-			fmt.Fprintf(&output, "  shutdown_timeout %s -> %s\n", change.Current.ShutdownTimeout, change.Desired.ShutdownTimeout)
-		}
-	}
-	fmt.Fprintf(&output, "%d engine restart(s), %d replica settings update(s)\n", restarts, len(changes))
-	return output.String()
 }
