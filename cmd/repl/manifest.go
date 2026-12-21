@@ -73,16 +73,29 @@ func runManifestChange(ctx context.Context, action string, args []string, out io
 	if err != nil {
 		return err
 	}
-	changes, err := manifest.Plan(current, desired)
-	if err != nil {
-		return err
-	}
+	changes, planErr := manifest.Plan(current, desired)
+	column, columnErr := manifest.ColumnAddition(current, desired)
 	if action == "plan" {
+		if planErr != nil {
+			if columnErr != nil {
+				return planErr
+			}
+			_, err := io.WriteString(out, manifest.FormatColumnAddition(column))
+			return err
+		}
 		_, err := io.WriteString(out, manifest.FormatPlan(changes))
 		return err
 	}
 	wait, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	if planErr != nil {
+		if columnErr != nil {
+			return planErr
+		}
+		return repl.ApplyColumn(wait, current, desired, os.Getenv(repl.ManifestTokenEnv), uint32(batch), func(message string) {
+			fmt.Fprintln(out, message)
+		})
+	}
 	return repl.ApplyManifest(wait, current, desired, os.Getenv(repl.ManifestTokenEnv), uint32(batch), func(op *replv1.ManifestOperation) {
 		phase := strings.ToLower(strings.TrimPrefix(op.Phase.String(), "MANIFEST_OPERATION_PHASE_"))
 		fmt.Fprintf(out, "revision %s generation %d %s (%d/%d)\n", op.Revision, op.Generation, phase, op.Completed, op.Total)
