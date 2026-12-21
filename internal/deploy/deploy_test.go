@@ -44,6 +44,26 @@ func TestProjectPathsAndSerialization(t *testing.T) {
 	}))
 }
 
+func TestProxyAddressRequiresRunningProject(t *testing.T) {
+	t.Setenv("KVCTL_HOME", t.TempDir())
+	store, err := NewStore()
+	require.NoError(t, err)
+	for _, phase := range []string{"starting", "running", "stopped"} {
+		require.NoError(t, store.withProject(t.Context(), "demo", true, func(p *project) error {
+			p.state = State{ClusterID: "demo", Owner: "11111111111111111111111111111111", ProxyPort: 9000, StatPort: 8080, Lifecycle: phase}
+			return p.save()
+		}))
+		addr, err := store.ProxyAddress("demo")
+		if phase == "running" {
+			require.NoError(t, err)
+			require.Equal(t, "127.0.0.1:9000", addr)
+		} else {
+			require.ErrorContains(t, err, phase)
+			require.Empty(t, addr)
+		}
+	}
+}
+
 func TestPendingPromotionRequiresConfirmedRevision(t *testing.T) {
 	t.Setenv("KVCTL_HOME", t.TempDir())
 	store, err := NewStore()

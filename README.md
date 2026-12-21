@@ -328,10 +328,16 @@ kvctl cluster up -f "$dir/cluster.yaml"
 kvctl cluster status demo
 kvctl --cluster demo set order-0 "paid now" 0
 kvctl --cluster demo set order-4 "packed" 0
+# Allow followers to catch up before the demo reads.
+sleep 1
 kvctl --cluster demo get order-0
 kvctl --cluster demo get order-4
 kvctl -i --cluster demo
 ```
+
+The proxy may read from a follower that is still applying a recent write.
+The pause above is for the demo. If a key is missing immediately after a
+successful write, retry the read after replication catches up.
 
 Use `exit` to leave the session. The original `kvctl --address HOST:PORT`
 also opens a session and accepts one-shot commands with the same flag.

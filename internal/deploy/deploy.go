@@ -290,5 +290,9 @@ func (s *Store) ProxyAddress(id string) (string, error) {
 	if st.ClusterID != id {
 		return "", fmt.Errorf("state belongs to a different cluster")
 	}
+	// Once down releases a port, another deployment can reuse it.
+	if st.Lifecycle != "running" {
+		return "", fmt.Errorf("cluster %q is %s, start it with kvctl cluster up -f %s", id, st.Lifecycle, filepath.Join(s.root, name, currentFile))
+	}
 	return st.ProxyAddress(), nil
 }
