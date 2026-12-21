@@ -21,7 +21,7 @@ let large = false, allLinks = false;
 let previewIndex = -1;
 const series = [
   ["requested","#c1b1ff"],["sent","#7cc8ff"],["ok","#85edb7"],
-  ["failed","#ffa397"],["skipped","#f6cc7a"]
+  ["failed","#ffa397"],["timeouts","#e0aaff"],["skipped","#f6cc7a"]
 ];
 let state, selected = 0, selectedShard = 0, online = false, pending = false;
 let adjusting = false, routeTimer, watchedKey = "", readingPending = false;
@@ -33,6 +33,7 @@ function group() { return state.shards[selectedShard]; }
 function majority(shard) { return Math.floor(shard.replicas.length/2)+1; }
 
 function hasQuorum(shard) {
+  if (state.final_demo) return state.dashboard?.quorum?.[shard.id] ?? null;
   const members = shard.replicas.filter(r => r.ready && state.nodes[r.node].running);
   const needed = majority(shard);
   return members.some(r => 1+members.filter(peer => state.links.some(l =>
@@ -286,9 +287,17 @@ function drawGraph({panel,canvas,buttons,shardIndex}) {
 }
 
 function drawChart() {
-  const samples = group().history || [];
-  const {ctx,width,height} = canvasContext($("chart"));
-  const peak = Math.max(10,...samples.flatMap(s => series.map(([key]) => s[key])));
+  drawLoadChart($("chart"),group().history || []);
+}
+
+function loadSample(sample,key) {
+  return key === "failed" ? (sample?.failed || 0) - (sample?.timeouts || 0) : sample?.[key] || 0;
+}
+
+function drawLoadChart(canvas,samples) {
+  const {ctx,width,height} = canvasContext(canvas);
+  if (!width || !height) return;
+  const peak = Math.max(10,...samples.flatMap(s => series.map(([key]) => loadSample(s,key))));
   const left = 42, bottom = height-4;
   ctx.font = "12px monospace"; ctx.textAlign = "right"; ctx.fillStyle = "#aab4c2";
   ctx.fillText(String(peak),left-6,12); ctx.fillText("0",left-6,bottom);
@@ -301,7 +310,7 @@ function drawChart() {
     ctx.strokeStyle = color; ctx.lineWidth = 1.8; ctx.lineJoin = "round"; ctx.beginPath();
     samples.forEach((s,i) => {
       const x = left+(width-left)*(60-samples.length+i)/59;
-      const y = bottom-(bottom-5)*s[key]/peak;
+      const y = bottom-(bottom-5)*loadSample(s,key)/peak;
       if (i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
     });
     ctx.stroke();
@@ -372,11 +381,11 @@ function display() {
       button.setAttribute("aria-label",button.title);
       return;
     }
-    button.classList.toggle("degraded",!available);
+    button.classList.toggle("degraded",available === false);
     button.querySelector(".shard-leaders").textContent = leaders.length ? "Лидер · "+leaders.join(", ") : "Выборы лидера";
     button.querySelector("small").textContent = state.shards.length > 4
       ? (available ? (latest?.ok || 0)+" подтверждено/с" : "Нет кворума")+" · "+(latest?.failed || 0)+" ошибок/с"
-      : (available ? "Большинство доступно" : "Потерян кворум")+" · "+(latest?.ok || 0)+" подтверждено/с · "+(latest?.failed || 0)+" ошибок/с";
+      : (available === null ? "Нет статуса Raft" : available ? "Большинство доступно" : "Потерян кворум")+" · "+(latest?.ok || 0)+" подтверждено/с · "+(latest?.failed || 0)+" ошибок/с";
   });
   if (large) {
     for (const [level,count] of Object.entries(totals)) {
@@ -390,8 +399,8 @@ function display() {
   $("load-title").textContent = "Нагрузка · "+shard.id;
   $("sample-key").textContent = "Ключ для "+shard.id;
   const quorum = hasQuorum(shard);
-  $("quorum").textContent = quorum ? `Для записи · ${majority(shard)} из ${shard.replicas.length}` : "Нет кворума";
-  $("quorum").className = "pill "+(quorum ? "good" : "bad");
+  $("quorum").textContent = quorum ? `Для записи · ${majority(shard)} из ${shard.replicas.length}` : quorum === null ? "Нет статуса Raft" : "Нет кворума";
+  $("quorum").className = "pill "+(quorum ? "good" : quorum === false ? "bad" : "");
   $("connections").textContent = state.direct_peers ? "Изоляция недоступна: узлы соединены напрямую" : "Остановка и изоляция действуют на весь узел";
   const n = nodes[selected], r = shard.replicas.find(r => r.node === selected);
   $("selected").textContent = n.name;
@@ -400,7 +409,7 @@ function display() {
   $("power").className = n.running ? "danger" : "primary";
   $("network").textContent = state.direct_peers ? "Изоляция недоступна" : n.isolated ? "Вернуть в сеть" : "Изолировать узел";
   const latest = shard.history?.at(-1);
-  for (const [id,key] of [["requested","requested"],["sent","sent"],["throughput","ok"],["failures","failed"],["skipped","skipped"]]) $(id).textContent = latest?.[key] || 0;
+  for (const [id,key] of [["requested","requested"],["sent","sent"],["throughput","ok"],["failures","failed"],["timeouts","timeouts"],["skipped","skipped"]]) $(id).textContent = loadSample(latest,key);
   $("latency").textContent = latest?.ok ? latest.p95.toLocaleString("ru-RU",{maximumFractionDigits:1})+" мс" : "—";
   $("load-status").textContent = rate ? "Всего "+rate+"/с" : "Пауза";
   $("load-status").className = rate ? "pill good" : "pill";

@@ -48,8 +48,9 @@ const replicaTable = (() => {
         }
         const node = s.replicas[pos].node;
         const button = cell(td,state.nodes[node].name,() => openDetail(index,node));
+        button.dataset.replica = s.id + "/" + column;
         const count = hosted.get(node).length;
-        if (count > 1) {
+        if (count > 1 && !state.final_demo) {
           td.classList.add("shared");
           const badge = element("small","×"+count);
           badge.title = "Шардов на инстансе: "+count;
@@ -78,19 +79,24 @@ const replicaTable = (() => {
 
   function render(locked) {
     if (!rows.length) build();
+    finalDashboard.render(locked);
     const query = el("filter").value.trim().toLowerCase();
     let shown = 0, problems = 0;
     rows.forEach(({tr,label,cells,search},i) => {
       const s = state.shards[i], quorum = hasQuorum(s);
-      const election = s.replicas.filter(r => r.leader).length !== 1;
-      const impaired = s.replicas.some(r => !r.ready || state.nodes[r.node].isolated || !state.nodes[r.node].running);
-      const issue = !quorum || impaired || election;
+      const election = !state.final_demo && s.replicas.filter(r => r.leader).length !== 1;
+      const impaired = s.replicas.some(r => {
+        const reported = state.final_demo ? finalDashboard.get(s.id,r.node) : r;
+        return !reported?.ready || state.nodes[r.node].isolated || !state.nodes[r.node].running;
+      });
+      const issue = quorum !== true || impaired || election;
       if (issue) problems++;
       tr.hidden = (issuesOnly && !issue) || !search.includes(query);
       if (tr.hidden) return;
       shown++;
-      paint(label,!quorum ? "off" : issue ? "waiting" : "normal",
-        !quorum ? "Нет кворума" : election ? "Выборы" : impaired ? "Сбой" : "");
+      paint(label,quorum === false ? "off" : issue ? "waiting" : "normal",
+        quorum === null ? "Нет статуса Raft" : !quorum ? "Нет кворума" : election ? "Выборы" :
+        impaired ? "Есть отставание" : state.final_demo ? "Кворум есть" : "");
       cells.forEach((entry,k) => {
         if (!entry) return;
         const {node,pos,td,button} = entry;
@@ -98,7 +104,23 @@ const replicaTable = (() => {
         // Instance boundaries are independent in each column, even after filtering.
         const prev = rows[i-1];
         td.classList.toggle("continued",!!prev && !prev.tr.hidden && prev.cells[k]?.node === node);
-        paint(button,...replicaStatus(r));
+        if (state.final_demo) {
+          const reported = finalDashboard.get(s.id,node);
+          const updated = finalDashboard.change("changes",s.id,node);
+          const restarted = finalDashboard.change("restarts",s.id,node);
+          const label = finalDashboard.role(reported);
+          const status = state.nodes[node].running ? finalDashboard.readiness(reported) : "Остановлена";
+          const profile = reported?.profile || "—";
+          const title = label + " · " + profile;
+          if (button.firstChild.textContent !== title) button.firstChild.textContent = title;
+          button.title = state.nodes[node].name;
+          paint(button,!state.nodes[node].running ? "off" : !reported?.ready ? "waiting" :
+            reported.leader_id === reported.node_id ? "leader" : "ready",
+            status + (updated ? " · Обновлена" : "") + (restarted ? " · Перезапуск" : ""));
+          td.classList.toggle("updated",!!updated);
+        } else {
+          paint(button,...replicaStatus(r));
+        }
       });
     });
     el("table-count").textContent = !online ? "Нет соединения" :
@@ -111,7 +133,8 @@ const replicaTable = (() => {
   function openDetail(index,node) {
     current = index;
     const s = state.shards[current];
-    instance = node ?? (s.replicas.find(r => r.leader) || s.replicas[0]).node;
+    instance = node ?? (s.replicas.find(r => state.final_demo ?
+      finalDashboard.get(s.id,r.node)?.leader_id === state.nodes[r.node].name : r.leader) || s.replicas[0]).node;
     el("detail-error").hidden = true;
     el("siblings").replaceChildren();
     for (const r of s.replicas) {
@@ -129,19 +152,28 @@ const replicaTable = (() => {
     const r = s.replicas.find(r => r.node === instance);
     const latest = s.history?.at(-1);
     el("detail-title").textContent = "Шард "+s.id;
+    const quorum = hasQuorum(s);
     el("detail-summary").textContent = !online ? "Нет соединения" :
-      (hasQuorum(s) ? "Есть кворум" : "Нет кворума")+" · "+(latest?.ok || 0)+" подтверждено/с · "+(latest?.failed || 0)+" ошибок/с";
+      (quorum === null ? "Нет статуса Raft" : quorum ? "Есть кворум" : "Нет кворума")+" · "+(latest?.ok || 0)+" подтверждено/с · "+(latest?.failed || 0)+" ошибок/с";
     s.replicas.forEach((other,i) => {
       const button = el("siblings").children[i];
-      paint(button,...replicaStatus(other));
+      if (state.final_demo) {
+        const reported = finalDashboard.get(s.id,other.node);
+        paint(button,!reported?.ready ? "waiting" : reported.leader_id === reported.node_id ? "leader" : "ready",
+          finalDashboard.role(reported) + " · " + (reported?.profile || "—"));
+      } else {
+        paint(button,...replicaStatus(other));
+      }
       button.setAttribute("aria-pressed",String(other.node === instance));
     });
     const fields = [
       ["Инстанс",n.name],["Колонка",r.column],
       ["Процесс",n.running ? "Запущен" : "Остановлен"],
       ["Сеть",state.direct_peers ? "Прямые соединения · изоляция недоступна" : n.isolated ? "Изоляция" : "Подключена"],
-      ["Реплика",!n.running ? "Недоступна" : !r.ready ? "Не готова" : r.leader ? "Лидер" : "Готова"],
-      ["Применено",n.running && r.ready ? r.offset.toLocaleString("ru-RU")+" Б" : "—"]
+      ...(state.final_demo ? finalDashboard.details(s.id,instance) : [
+        ["Реплика",!n.running ? "Недоступна" : !r.ready ? "Не готова" : r.leader ? "Лидер" : "Готова"],
+        ["Применено",n.running && r.ready ? r.offset.toLocaleString("ru-RU")+" Б" : "—"]
+      ])
     ];
     const affected = hosted.get(instance);
     el("affected").hidden = affected.length === 1;

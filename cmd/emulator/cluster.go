@@ -85,24 +85,26 @@ type clusterOptions struct {
 
 type cluster struct {
 	clusterOptions
-	writeConn   *grpc.ClientConn
-	writeClient kvv1.KVServiceClient
-	mu          sync.Mutex
-	controlMu   sync.Mutex
-	ctx         context.Context
-	busy        bool
-	proof       proofState
-	keyCount    int
-	valueBytes  int
-	activeLoad  int
-	nodes       []node
-	links       []*link
-	shards      []*shard
-	events      []event
-	replBin     string
-	rate        int
-	workers     sync.WaitGroup
-	cancel      context.CancelFunc
+	writeConn        *grpc.ClientConn
+	writeClient      kvv1.KVServiceClient
+	mu               sync.Mutex
+	controlMu        sync.Mutex
+	ctx              context.Context
+	busy             bool
+	proof            proofState
+	keyCount         int
+	valueBytes       int
+	activeLoad       int
+	demoView         *demoView
+	dashboardEnabled bool
+	nodes            []node
+	links            []*link
+	shards           []*shard
+	events           []event
+	replBin          string
+	rate             int
+	workers          sync.WaitGroup
+	cancel           context.CancelFunc
 }
 
 func (c *cluster) log(message string) {

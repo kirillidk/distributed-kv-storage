@@ -38,7 +38,7 @@ func (c *cluster) handler(host string) http.Handler {
 		for _, n := range c.nodes {
 			nodes = append(nodes, n.nodeState)
 		}
-		jsonReply(w, map[string]any{"nodes": nodes, "links": c.links, "shards": c.shards, "rate": c.rate, "max_rate": maxLoadRate, "events": c.events, "key_count": c.keyCount, "value_bytes": c.valueBytes, "busy": c.busy, "proof": c.proof, "direct_peers": c.directPeers})
+		jsonReply(w, map[string]any{"nodes": nodes, "links": c.links, "shards": c.shards, "rate": c.rate, "max_rate": maxLoadRate, "events": c.events, "key_count": c.keyCount, "value_bytes": c.valueBytes, "busy": c.busy, "proof": c.proof, "direct_peers": c.directPeers, "final_demo": c.dashboardEnabled, "default_load_rate": finalLoadRate, "dashboard": c.demoView, "active_load": c.activeLoad})
 	})
 	mux.HandleFunc("GET /api/key", func(w http.ResponseWriter, r *http.Request) {
 		key := r.URL.Query().Get("key")
@@ -196,7 +196,7 @@ func run(ctx context.Context, port int, manifestPath string, options clusterOpti
 	}
 	defer c.close()
 
-	var proxyDone, statDone <-chan struct{}
+	var proxyDone <-chan struct{}
 	var proxy, stat *demoProcess
 	if final != nil {
 		// Direct peers share one expanded snapshot for the lifetime of this run.
@@ -211,7 +211,7 @@ func run(ctx context.Context, port int, manifestPath string, options clusterOpti
 			return err
 		}
 		defer stat.stop()
-		proxyDone, statDone = proxy.done, stat.done
+		proxyDone = proxy.done
 		state, err := final.waitReady(ctx, c, proxy, stat)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -219,6 +219,8 @@ func run(ctx context.Context, port int, manifestPath string, options clusterOpti
 			}
 			return err
 		}
+		c.dashboardEnabled = true
+		c.workers.Go(func() { final.observe(c.ctx, c) })
 		final.printReady(l.Addr().String(), state)
 		fmt.Printf("\nSecond terminal (repository root):\nexport PATH=\"$PWD/.demo-bin:$PATH\"\nexport REPL_MANIFEST_TOKEN=\"$(cat %q)\"\nkvctl --address %s\n\n", filepath.Join(final.dataDir, "manifest-token"), options.proxyAddress)
 	}
@@ -235,8 +237,6 @@ func run(ctx context.Context, port int, manifestPath string, options clusterOpti
 	case <-ctx.Done():
 	case <-proxyDone:
 		stopReason = proxy.exitError()
-	case <-statDone:
-		stopReason = stat.exitError()
 	}
 	shutdown, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
@@ -256,6 +256,7 @@ func main() {
 	direct := flag.Bool("direct-peers", false, "use direct repl peer connections and disable network isolation")
 	proxy := flag.String("proxy-address", "", "route demo writes through this gRPC proxy")
 	finalMode := flag.Bool("final", false, "manage grpc-proxy and clusterstat for the final demo")
+	seed := flag.Bool("seed-final", false, "write demo JSON and control keys through grpc-proxy")
 	stat := flag.String("clusterstat-address", "127.0.0.1:8080", "clusterstat HTTP address for the final demo")
 	dataDir := flag.String("final-data-dir", ".demo-data/final", "directory for the final demo's rollout state and token")
 	flag.Parse()
@@ -266,6 +267,12 @@ func main() {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if *seed {
+		if err := seedFinal(ctx, *proxy); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if err := run(ctx, *port, *manifestPath, options, final); err != nil {
 		log.Fatal(err)
 	}

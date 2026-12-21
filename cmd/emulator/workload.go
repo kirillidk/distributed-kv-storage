@@ -28,6 +28,7 @@ type sample struct {
 	Skipped   int     `json:"skipped"`
 	OK        int     `json:"ok"`
 	Failed    int     `json:"failed"`
+	Timeouts  int     `json:"timeouts"`
 	P95       float64 `json:"p95"`
 }
 
@@ -53,6 +54,10 @@ func exampleKey(prefix string, index, count int) string {
 // Distribute one stream of candidate keys across all shards. Scanning
 // the same stream separately per shard makes setup quadratic in shard count.
 func loadKeys(count, size int) [][]string {
+	return keysByShard("load/key/", count, size)
+}
+
+func keysByShard(prefix string, count, size int) [][]string {
 	keys := make([][]string, count)
 	if size == 0 {
 		return keys
@@ -61,7 +66,7 @@ func loadKeys(count, size int) [][]string {
 		keys[i] = make([]string, 0, size)
 	}
 	for suffix, full := 0, 0; full < count; suffix++ {
-		key := fmt.Sprintf("load/key/%d", suffix)
+		key := fmt.Sprintf("%s%d", prefix, suffix)
 		i := sharding.ForKey([]byte(key), uint32(count))
 		if len(keys[i]) == size {
 			continue
@@ -306,11 +311,15 @@ func (c *cluster) generateLoad(ctx context.Context) {
 					c.mu.Lock()
 					defer c.mu.Unlock()
 					c.activeLoad--
-					if err != nil {
+					switch status.Code(err) {
+					case codes.DeadlineExceeded:
 						group.metrics.pending.Failed++
-					} else {
+						group.metrics.pending.Timeouts++
+					case codes.OK:
 						group.metrics.pending.OK++
 						group.metrics.durations = append(group.metrics.durations, time.Since(start))
+					default:
+						group.metrics.pending.Failed++
 					}
 				})
 			}

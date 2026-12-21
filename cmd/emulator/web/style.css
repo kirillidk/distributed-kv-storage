@@ -218,3 +218,43 @@ time { white-space: nowrap; color: var(--mute); font: .75rem var(--mono) }
   #matrix th button { padding: 0 8px; flex-wrap: wrap; gap: 0; align-content: center }
   #matrix th span { font-size: .6875rem }
 }
+
+/* Projector view for the final rollout demo. */
+.swatch.timeout { background: #e0aaff }
+#rollout { padding: 12px 22px; background: #1b2330; border-bottom: 1px solid #48566b }
+.rollout-main,.rollout-meta { display:flex; align-items:center; flex-wrap:wrap; gap:8px 18px }
+.rollout-main strong { font-size:1.1rem }
+.rollout-meta { margin-top:7px; color:#bdcadd; font-size:.86rem }
+.rollout-meta code { color:#e2eaff }
+.rollout-phase { padding:4px 8px; border:1px solid #687a94; border-radius:5px; font-weight:650 }
+.rollout-phase[data-phase=COMPLETED] { color:#b3f9ce; border-color:#519675 }
+.rollout-phase[data-phase=RUNNING] { color:#ffe0a0; border-color:#bc9854 }
+.rollout-phase:is([data-phase=FAILED],[data-phase=unavailable]) { color:#ffc0b8; border-color:#be7167 }
+#rollout-error { margin-top:7px; color:#ffc0b8 }
+.final-demo .table-scroll { background:#141922 }
+#replicas.final-demo #matrix :is(td,th) button { height:66px; align-items:flex-start; justify-content:center; flex-direction:column; gap:4px; padding:8px 18px }
+#replicas.final-demo #matrix button strong { font:650 1.05rem system-ui }
+#replicas.final-demo #matrix button span { font-size:.86rem; color:#d3dfec }
+#replicas.final-demo #matrix td.continued strong { opacity:1; padding-left:0; border:0; line-height:inherit }
+#replicas.final-demo #matrix td.updated { background:#805c28 }
+#replicas.final-demo #matrix td.updated button { box-shadow:inset 0 0 0 2px #ffc768; background:#3a3026 }
+.final-demo #detail { width:min(490px,100%) }
+#final-panels[hidden] { display:none }
+#final-panels { display:grid; grid-template-columns:minmax(0,1.1fr) minmax(0,1fr); gap:12px; margin:14px 16px 16px }
+.final-card { background:#1b2330; border:1px solid #3b4a61; border-radius:8px; padding:12px 14px; min-width:0 }
+.final-card-head { display:flex; align-items:center; gap:10px; margin-bottom:6px }
+.final-card-head h2 { margin-right:auto; font-size:1.1rem }
+.final-card-head select { color:#e8edf6; background:#232d3d; border:1px solid #677b98; border-radius:6px; padding:6px 8px; font:inherit }
+#compare-state,#table-load-label { color:#bac9dc; font-size:.875rem; margin-bottom:4px }
+#compare-state.caught-up { color:#a8f3c5 }
+#replicas .compare { table-layout:fixed; border-spacing:0; width:100%; font-size:.92rem }
+#replicas .compare :is(th,td) { position:static; min-width:0; text-align:right; width:auto; padding:5px 3px; color:#eef3fb; border:0; border-bottom:1px solid #37445a; background:transparent }
+#replicas .compare th:first-child { width:48%; text-align:left; color:#c8d4e5; white-space:normal }
+#replicas .compare .saved :is(th,td) { color:#a8f3c5; font-weight:700 }
+.table-stats { display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px; margin:12px 0 5px }
+.table-stats dt { font-size:.8rem; color:#b7c7da }
+.table-stats dd { margin:2px 0 0; font-size:1.1rem; font-weight:700 }
+#table-chart { width:100%; height:108px; display:block }
+@media(max-width:920px) { #final-panels { grid-template-columns:1fr } #replicas.final-demo #matrix :is(td,th) button { padding:7px 9px } }
+
+.final-card .chart-caption { flex-wrap:wrap; gap:6px }

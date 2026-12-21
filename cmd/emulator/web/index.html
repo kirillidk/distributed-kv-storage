@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark"><title>Демо кластера</title>
-  <link rel="stylesheet" href="/style.css"><script defer src="/replicas.js"></script><script defer src="/app.js"></script>
+  <link rel="stylesheet" href="/style.css"><script defer src="/dashboard.js"></script><script defer src="/replicas.js"></script><script defer src="/app.js"></script>
 </head>
 <body>
 <header><div class="wrap bar">
@@ -65,6 +65,7 @@
             <div><small>Отправлено RPC/с</small><b id="sent">0</b></div>
             <div><small>Подтверждено/с</small><b id="throughput">0</b></div>
             <div><small>Ошибок/с</small><b id="failures">0</b></div>
+            <div><small>Таймаутов/с</small><b id="timeouts">0</b></div>
             <div><small>Пропущено/с</small><b id="skipped">0</b></div>
             <div><small>p95 подтверждений</small><b id="latency">—</b></div>
           </div>
@@ -94,12 +95,33 @@
       <button id="expand">На весь экран</button>
     </div>
   </div>
+  <section id="rollout" aria-label="Обновление манифеста" hidden>
+    <div class="rollout-main"><strong id="rollout-generation">Поколение —</strong><span id="rollout-phase" class="rollout-phase">Опрос…</span><strong id="rollout-progress"></strong></div>
+    <div class="rollout-meta"><span>Текущая <code id="current-revision">—</code></span><span>Целевая <code id="target-revision">—</code></span><span id="rollout-changed"></span></div>
+    <p id="rollout-error" role="alert" hidden></p>
+  </section>
   <div class="table-scroll">
     <table aria-label="Состояние реплик по колонкам">
       <thead><tr id="column-head"><th scope="col">Шард</th></tr></thead>
       <tbody id="matrix"></tbody>
     </table>
     <p id="no-matches" hidden>Подходящих шардов нет</p>
+    <div id="final-panels" hidden>
+      <section class="final-card" aria-labelledby="compare-title">
+        <div class="final-card-head"><h2 id="compare-title">Сжатие значений</h2><select id="compare-shard" aria-label="Шард для сравнения"></select></div>
+        <p id="compare-state" role="status">Опрос реплик…</p>
+        <table class="compare" aria-label="Метрики двух реплик"><thead><tr><th>Показатель</th><th>B · <span id="b-mode">—</span></th><th>C · <span id="c-mode">—</span></th></tr></thead><tbody>
+        <tr><th>Логический объём</th><td id="b-logical">—</td><td id="c-logical">—</td></tr><tr><th>Хранится</th><td id="b-stored">—</td><td id="c-stored">—</td></tr><tr class="saved"><th>Экономия значений</th><td id="b-saved">—</td><td id="c-saved">—</td></tr><tr><th>Лимит Go</th><td id="b-limit">—</td><td id="c-limit">—</td></tr><tr><th>RSS процесса</th><td id="b-rss">—</td><td id="c-rss">—</td></tr>
+        </tbody></table>
+      </section>
+      <section class="final-card" aria-labelledby="table-load-title">
+        <div class="final-card-head"><h2 id="table-load-title">Фоновая запись</h2><span id="table-load-label">Пауза</span><button class="primary" id="table-load" disabled>Запустить</button></div>
+        <dl class="table-stats"><div><dt>Подтв./с</dt><dd id="table-ok">0</dd></div><div><dt>Ошибок/с</dt><dd id="table-errors">0</dd></div><div><dt>Таймаутов/с</dt><dd id="table-timeouts">0</dd></div><div><dt>Пропусков/с</dt><dd id="table-skips">0</dd></div><div><dt>p95</dt><dd id="table-p95">—</dd></div></dl>
+        <canvas id="table-chart" role="img" aria-label="График фоновой записи"></canvas>
+        <div class="chart-caption"><span><i class="swatch target"></i>Попытки <i class="swatch sent"></i>RPC <i class="swatch"></i>Подтв. <i class="swatch fail"></i>Ошибки <i class="swatch timeout"></i>Таймауты <i class="swatch skip"></i>Пропуски</span><span>60 с</span></div>
+      </section>
+    </div>
+
   </div>
   <dialog id="detail" aria-labelledby="detail-title">
     <div class="detail-title"><h2 id="detail-title"></h2><button id="dismiss" aria-label="Закрыть" autofocus>×</button></div>

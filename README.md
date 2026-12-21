@@ -272,6 +272,44 @@ with its own empty demo data directory. The WAL format is shared across
 compression modes, and each restart rebuilds the in-memory representation
 from committed events.
 
+### Final demo projector dashboard
+
+`make demo-final` opens the replica matrix at
+`http://127.0.0.1:8090/#replicas`. The header shows the rollout generation,
+phase, progress, current and target revisions, and ready replica count. The
+matrix shows the role, named profile, readiness, and highlighted replicas
+updated in the current generation. Open a cell for the engine revision, PID,
+PID replacement or crash restart, Raft offsets, compression mode, Go limit,
+RSS, and value byte counters.
+
+The final view reads manifest status from clusterstat and scrapes the local
+engine metrics endpoints from the manifest. It does not require Prometheus.
+Unknown metrics are shown as `—`. The B/C panel compares the selected shard
+only after the load has stopped and both replicas have the same applied
+offset. The savings percentage is based on value bytes and does not represent
+RSS savings.
+
+Seed the reproducible demonstration data through the proxy in a second
+terminal.
+
+```sh
+make demo-final-seed
+printf '%s\n' 'get order-0' 'get order-1' 'get order-3' exit | kvctl --address 127.0.0.1:9000
+```
+
+The seed command writes 256 repeated-field JSON values of about 4 KiB on each
+shard and the three control keys. Stop the background load from the panel
+before comparing shard-0/B and shard-0/C. Apply manifests from the second
+terminal with `repl manifest apply`. After `base → selected`, B is compressed
+and C is still standard. After `selected → column`, C is compressed too. The
+last PID comparison remains visible after completion. Return explicitly with
+`column → base` before stopping the demo.
+
+The final demo uses `.demo-data/final-compression/`. Keep the older
+`.demo-data/final/` for the task 01 profile. The dashboard is only enabled by
+`--final`. Ordinary `make demo` keeps its network isolation controls and its
+existing route.
+
 ## Development
 
 Go and [Buf](https://buf.build/docs/cli/) are required. Generator versions are

@@ -34,10 +34,14 @@ type replicaID struct {
 }
 
 type finalDemo struct {
-	statAddress string
-	dataDir     string
-	base        *manifest.Manifest
-	revisions   map[string]map[replicaID]string
+	statAddress  string
+	dataDir      string
+	base         *manifest.Manifest
+	layout       string
+	metricsAddrs map[replicaID]string
+	columns      map[replicaID]string
+	profiles     map[replicaID]map[string]string
+	revisions    map[string]map[replicaID]string
 }
 
 func (d *finalDemo) configure(path string, options *clusterOptions) error {
@@ -49,7 +53,10 @@ func (d *finalDemo) configure(path string, options *clusterOptions) error {
 	if err != nil {
 		return err
 	}
-	d.base = base
+	d.base, d.layout = base, base.TopologyRevision()
+	d.metricsAddrs = make(map[replicaID]string)
+	d.columns = make(map[replicaID]string)
+	d.profiles = make(map[replicaID]map[string]string)
 	if len(base.Nodes) != 3 || len(base.Shards) != 3 {
 		return errors.New("final demo requires three nodes and three shards")
 	}
@@ -75,6 +82,11 @@ func (d *finalDemo) configure(path string, options *clusterOptions) error {
 			for _, r := range shard.Replicas {
 				id := replicaID{r.NodeID, shard.ID}
 				engines[id] = r.Engine.Revision()
+				d.columns[id] = r.Column()
+				if d.profiles[id] == nil {
+					d.profiles[id] = make(map[string]string)
+				}
+				d.profiles[id][engines[id]] = finalProfile(r.Engine.Command)
 				for i, arg := range r.Engine.Command[:len(r.Engine.Command)-1] {
 					if arg != "--metrics-listen" {
 						continue
@@ -87,6 +99,10 @@ func (d *finalDemo) configure(path string, options *clusterOptions) error {
 					if port == "0" {
 						continue
 					}
+					if existing := d.metricsAddrs[id]; existing != "" && existing != addr {
+						return fmt.Errorf("final demo metrics endpoint changed for %s/%s", id.node, id.shard)
+					}
+					d.metricsAddrs[id] = addr
 					if other, exists := metrics[addr]; exists {
 						if other != id {
 							return fmt.Errorf("final demo replicas share metrics endpoint %s", addr)
@@ -107,6 +123,30 @@ func (d *finalDemo) configure(path string, options *clusterOptions) error {
 	options.stateDir = filepath.Join(d.dataDir, "repl-state")
 	options.manifestToken, err = loadOrCreateToken(filepath.Join(d.dataDir, "manifest-token"))
 	return err
+}
+
+// The known examples pair these flag values with named engine profiles.
+// Resolve the label for each replica's expanded revision at startup.
+func finalProfile(command []string) string {
+	var limit, compression string
+	for i, arg := range command[:len(command)-1] {
+		switch arg {
+		case "--memory-limit-mib":
+			limit = command[i+1]
+		case "--value-compression":
+			compression = command[i+1]
+		}
+	}
+	switch {
+	case limit == "64" && compression == "none":
+		return "small"
+	case limit == "128" && compression == "none":
+		return "standard"
+	case limit == "128" && compression == "flate":
+		return "compressed"
+	default:
+		return ""
+	}
 }
 
 // Publish the complete token atomically so concurrent launches share the same
