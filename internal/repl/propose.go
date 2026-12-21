@@ -27,6 +27,7 @@ type proposalServer struct {
 	engine          enginev1.EngineServiceClient
 	ready           bool
 	appliedOffset   uint64
+	appliedIndex    uint64
 	setReady        func(bool)
 	onRecovered     func()
 	onRecoveryError func(string)
@@ -94,7 +95,11 @@ func (s *proposalServer) Propose(ctx context.Context, in *replv1.ProposeRequest)
 	if s.raft != nil {
 		// Earlier proposals may have committed after their clients canceled.
 		// Apply the entire missing committed prefix before returning this result.
-		result, err = s.applyThrough(ctx, offset)
+		var index uint64
+		index, err = s.wal.IndexAtOffset(offset)
+		if err == nil {
+			result, err = s.applyThrough(ctx, index)
+		}
 	} else {
 		result, err = s.apply(ctx, offset, in.Payload)
 	}
@@ -116,8 +121,8 @@ func (s *proposalServer) recover(ctx context.Context) error {
 	}
 	if s.ready {
 		if s.raft != nil {
-			_, committed := s.raft.committed()
-			if s.appliedOffset < committed {
+			committed, _ := s.raft.committed()
+			if s.appliedIndex < committed {
 				if _, err := s.applyThrough(ctx, committed); err != nil {
 					s.readiness(false)
 					return err
@@ -136,7 +141,15 @@ func (s *proposalServer) recover(ctx context.Context) error {
 		return err
 	}
 	if s.raft != nil {
-		_, committed := s.raft.committed()
+		committed, offset := s.raft.committed()
+		if state.Offset > offset {
+			return fmt.Errorf("engine offset %d exceeds committed offset %d", state.Offset, offset)
+		}
+		index, err := s.wal.IndexAtOffset(state.Offset)
+		if err != nil {
+			return err
+		}
+		s.appliedIndex = index
 		s.appliedOffset = state.Offset
 		s.observed.Store(state.Offset)
 		if _, err := s.applyThrough(ctx, committed); err != nil {
@@ -163,32 +176,28 @@ func (s *proposalServer) recover(ctx context.Context) error {
 	return nil
 }
 
-// Called under s.mu, with through no greater than the durable commitOffset.
-// WAL reads finish before each engine RPC so a slow Apply cannot block Raft.
+// Called under s.mu. The result belongs to the last data record applied;
+// trailing control records only advance the local Raft index.
 func (s *proposalServer) applyThrough(ctx context.Context, through uint64) ([]byte, error) {
-	if s.appliedOffset > through {
-		return nil, fmt.Errorf("engine offset %d exceeds committed offset %d", s.appliedOffset, through)
-	}
-	first, err := s.wal.IndexAtOffset(s.appliedOffset)
-	if err != nil {
-		return nil, err
-	}
-	last, err := s.wal.IndexAtOffset(through)
-	if err != nil {
-		return nil, err
+	committed, _ := s.raft.committed()
+	if through > committed || s.appliedIndex > through {
+		return nil, fmt.Errorf("invalid replay index %d (applied %d, committed %d)", through, s.appliedIndex, committed)
 	}
 	var result []byte
-	for index := first + 1; index <= last; index++ {
+	for index := s.appliedIndex + 1; index <= through; index++ {
 		entry, err := s.wal.ReadEntry(index)
 		if err != nil {
 			return nil, err
 		}
-		result, err = s.apply(ctx, entry.Offset, entry.Payload)
-		if err != nil {
-			return nil, err
+		if entry.Kind == entryData {
+			result, err = s.apply(ctx, entry.Offset, entry.Payload)
+			if err != nil {
+				return nil, err
+			}
+			s.appliedOffset = entry.Offset
+			s.observed.Store(s.appliedOffset)
 		}
-		s.appliedOffset = entry.Offset
-		s.observed.Store(s.appliedOffset)
+		s.appliedIndex = index
 	}
 	return result, nil
 }

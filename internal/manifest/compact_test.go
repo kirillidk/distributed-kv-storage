@@ -77,6 +77,10 @@ func TestCompactExampleExpansionAndPlans(t *testing.T) {
 	require.Len(t, changes, 1)
 	require.True(t, changes[0].Restart())
 	require.Equal(t, changes[0].Current.Command[1:], changes[0].Desired.Command[1:])
+	withVoter := strings.Replace(source, "      c: {}", "      c: {}\n      d: {}", 1)
+	_, err = Plan(sample, decodeCompact(t, withVoter))
+	require.ErrorContains(t, err, "voter placement")
+
 	split := strings.Replace(source, "engines_per_node: 10", "engines_per_node: 8", 1)
 	_, err = Plan(sample, decodeCompact(t, split))
 	require.ErrorContains(t, err, "voter placement")

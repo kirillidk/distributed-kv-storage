@@ -10,18 +10,24 @@ import (
 )
 
 type raftAck struct {
-	at          time.Time
-	commitIndex uint64
+	at                time.Time
+	commitIndex       uint64
+	matchIndex        uint64
+	membershipVersion uint32
 }
 
 func (r *raftNode) quorumLocked(now time.Time) bool {
-	votes := 1
-	for _, ack := range r.recentAcks {
-		if now.Sub(ack.at) < r.timing.electionMin {
-			votes++
+	return hasQuorum(r.configuration, func(id string) bool {
+		if id == r.id {
+			return true
 		}
-	}
-	return votes >= (len(r.peers)+1)/2+1
+		ack := r.recentAcks[id]
+		return ack.matchIndex >= r.configIndex && now.Sub(ack.at) < r.timing.electionMin
+	})
+}
+
+func (r *raftNode) soloVoterLocked() bool {
+	return hasQuorum(r.configuration, func(id string) bool { return id == r.id })
 }
 
 // Maintenance keeps a follower voting and replicating while its engine replays.
@@ -29,10 +35,10 @@ func (r *raftNode) beginMaintenance(term uint64, leaderID string) (uint64, error
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.started || r.stopped || leaderID == "" || r.hard.Term != term || r.leaderID != leaderID ||
-		(len(r.peers) > 0 && r.role != follower) {
+		(!r.soloVoterLocked() && r.role != follower) {
 		return 0, status.Error(codes.Aborted, "Raft leadership changed before engine replacement")
 	}
-	r.maintenance = len(r.peers) > 0
+	r.maintenance = !r.soloVoterLocked()
 	return r.commitOffset, nil
 }
 
@@ -48,7 +54,7 @@ func (r *raftNode) finishMaintenance() {
 func (r *raftNode) transferLeadership(ctx context.Context, successor string, term uint64) error {
 	r.mu.Lock()
 	peer := r.peers[successor]
-	if peer == nil || r.role != leader || r.hard.Term != term || r.transferring || !r.quorumLocked(time.Now()) {
+	if peer == nil || !containsVoter(r.configuration, successor) || r.role != leader || r.hard.Term != term || r.transferring || !r.quorumLocked(time.Now()) {
 		r.mu.Unlock()
 		return status.Error(codes.Aborted, "leadership or quorum changed before transfer")
 	}
@@ -68,7 +74,8 @@ func (r *raftNode) transferLeadership(ctx context.Context, successor string, ter
 	defer ticker.Stop()
 	for {
 		r.mu.Lock()
-		valid := r.role == leader && r.hard.Term == term && !r.stopped
+		valid := r.role == leader && r.hard.Term == term && !r.stopped &&
+			containsVoter(r.configuration, successor) && r.quorumLocked(time.Now())
 		ack := r.recentAcks[successor]
 		matched := r.matchIndex[successor] >= last && ack.commitIndex >= r.hard.CommitIndex &&
 			time.Since(ack.at) < r.timing.electionMin
@@ -114,8 +121,8 @@ func (r *raftNode) TimeoutNow(ctx context.Context, in *raftv1.TimeoutNowRequest)
 	if err := r.availableLocked(ctx); err != nil {
 		return nil, err
 	}
-	if !r.started || r.maintenance || r.role != follower || in.Term == 0 || r.hard.Term != in.Term ||
-		r.leaderID != in.LeaderId || r.peers[in.LeaderId] == nil {
+	if in == nil || !r.started || r.maintenance || r.role != follower || in.Term == 0 || r.hard.Term != in.Term ||
+		r.leaderID != in.LeaderId || !containsVoter(r.configuration, in.LeaderId) || !containsVoter(r.configuration, r.id) {
 		return nil, status.Error(codes.FailedPrecondition, "leadership transfer is stale or replica is unavailable")
 	}
 	last, term := r.wal.LastEntry()

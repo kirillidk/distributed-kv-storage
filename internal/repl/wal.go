@@ -14,6 +14,8 @@ import (
 	"sync"
 
 	"github.com/kirillidk/distributed-kv-storage/api/sharding"
+	raftv1 "github.com/kirillidk/distributed-kv-storage/internal/repl/gen/go/repl/raft/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 var (
@@ -24,6 +26,7 @@ var (
 
 const walHeaderSize = 12
 const walTermHeaderSize = 20
+const walControlHeaderSize = 28
 const walChecksumSize = 4
 const walTermFlag uint32 = 1 << 31
 
@@ -33,41 +36,65 @@ const walTermFlag uint32 = 1 << 31
 // Term-bearing records set the high bit of the size, complement the offset,
 // and add a uint64 term after it. Complementing the offset makes a damaged
 // format bit fail offset validation instead of looking like an incomplete tail.
-// Legacy records remain readable and have term zero.
+// Legacy records remain readable and have term zero. The term flag with a
+// zero size is reserved for control records. After offset and term, they carry
+// uint32 body size and uint32 kind. The offset is unchanged. The body is a
+// Configuration protobuf or empty for NOOP, covered by the same checksum.
 // A WAL file must have a single owner. Methods are safe for concurrent use.
 type WAL struct {
 	mu         sync.Mutex
 	metaMu     sync.RWMutex
-	file       *os.File
+	file       walFile
 	lastOffset uint64
 	end        int64
 	records    []walRecord
 }
 
+type walFile interface {
+	io.ReaderAt
+	io.WriterAt
+	io.Closer
+	Name() string
+	Stat() (os.FileInfo, error)
+	Truncate(int64) error
+	Sync() error
+}
+
 type walRecord struct {
-	term   uint64
-	offset uint64
-	end    int64
+	term, offset  uint64
+	end           int64
+	kind          raftv1.LogEntryKind
+	configuration *raftv1.Configuration
+	configIndex   uint64
 }
 
 type walEntry struct {
-	Term    uint64
-	Offset  uint64
-	Payload []byte
+	Term          uint64
+	Offset        uint64
+	Payload       []byte
+	Kind          raftv1.LogEntryKind
+	Configuration *raftv1.Configuration
 }
 
 func OpenWAL(path string) (*WAL, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	return openWAL(path, 0)
+}
+
+func openWAL(path string, committed uint64) (*WAL, error) {
+	flags := os.O_RDWR
+	if committed == 0 {
+		flags |= os.O_CREATE
+	}
+	f, err := os.OpenFile(path, flags, 0600)
 	if err != nil {
 		return nil, fmt.Errorf("open WAL: %w", err)
 	}
 	w := &WAL{file: f}
-	if err := w.scan(0, nil); err != nil {
+	if err := w.scan(0, committed, nil); err != nil {
 		f.Close()
 		return nil, err
 	}
 	// Persist both the file inode and its directory entry before accepting writes.
-	// Sync on every open also covers a file left by an interrupted first startup.
 	if err := f.Sync(); err != nil {
 		f.Close()
 		return nil, fmt.Errorf("sync WAL: %w", err)
@@ -102,8 +129,10 @@ func (w *WAL) bindShard(nodeID string, shard sharding.Assignment) error {
 		}
 	case !errors.Is(err, os.ErrNotExist):
 		return fmt.Errorf("read WAL shard assignment: %w", err)
-	case shard.Count != 1 && w.LastOffset() != 0:
-		return errors.New("existing single-shard WAL requires data migration before enabling sharding")
+	case shard.Count != 1:
+		if index, _ := w.LastEntry(); index != 0 {
+			return errors.New("existing single-shard WAL requires data migration before enabling sharding")
+		}
 	}
 	data, err = json.Marshal(want)
 	if err != nil {
@@ -189,6 +218,9 @@ func (w *WAL) EntryMeta(index uint64) (offset, term uint64, err error) {
 	return r.offset, r.term, nil
 }
 
+// IndexAtOffset returns the index of the data record ending at offset, or
+// zero for a fresh engine. Configuration records at the same offset are
+// traversed separately up to the committed index.
 func (w *WAL) IndexAtOffset(offset uint64) (uint64, error) {
 	w.metaMu.RLock()
 	defer w.metaMu.RUnlock()
@@ -202,7 +234,78 @@ func (w *WAL) IndexAtOffset(offset uint64) (uint64, error) {
 	return uint64(i + 1), nil
 }
 
-// ReadEntry returns an owned, checksum-validated payload. No WAL lock needs to
+// configurationAt returns the last configuration at or before index. The
+// returned message belongs to the WAL and is immutable.
+func (w *WAL) configurationAt(index uint64) (uint64, *raftv1.Configuration) {
+	w.metaMu.RLock()
+	defer w.metaMu.RUnlock()
+	if index == 0 {
+		return 0, nil
+	}
+	index = w.records[index-1].configIndex
+	if index == 0 {
+		return 0, nil
+	}
+	return index, w.records[index-1].configuration
+}
+
+// Log matching already checks the term. For service records also reject a
+// different kind or configuration at an ostensibly identical position.
+func (w *WAL) controlMatches(index uint64, entry *raftv1.LogEntry) bool {
+	w.metaMu.RLock()
+	defer w.metaMu.RUnlock()
+	r := w.records[index-1]
+	return r.kind == entry.Kind && proto.Equal(r.configuration, entry.Configuration)
+}
+
+type recordHeader struct {
+	size, length int
+	term, offset uint64
+	kind         raftv1.LogEntryKind
+}
+
+// The first twelve bytes suffice for both historical formats. An incomplete
+// control or term header can only be discarded beyond the committed prefix.
+func readRecordHeader(data []byte) (recordHeader, error) {
+	size := binary.BigEndian.Uint32(data)
+	h := recordHeader{length: walHeaderSize, size: int(size &^ walTermFlag), offset: binary.BigEndian.Uint64(data[4:])}
+	if size&walTermFlag != 0 {
+		h.length = walTermHeaderSize
+		h.offset = ^h.offset
+		if size == walTermFlag {
+			h.length = walControlHeaderSize
+		}
+	}
+	if len(data) < h.length {
+		return h, io.ErrUnexpectedEOF
+	}
+	if h.length >= walTermHeaderSize {
+		h.term = binary.BigEndian.Uint64(data[walHeaderSize:])
+	}
+	if h.length == walControlHeaderSize {
+		h.size = int(binary.BigEndian.Uint32(data[walTermHeaderSize:]))
+		h.kind = raftv1.LogEntryKind(binary.BigEndian.Uint32(data[24:]))
+		if h.term == 0 {
+			return h, ErrTerm
+		}
+		switch {
+		case h.kind == entryConfiguration && h.size > 0 && h.size <= maxConfigurationSize:
+		case h.kind == entryNoop && h.size == 0:
+		default:
+			return h, errors.New("unknown WAL control record or invalid body size")
+		}
+	}
+	return h, nil
+}
+
+func (h recordHeader) validOffset(last uint64) bool {
+	if h.length == walControlHeaderSize {
+		return h.offset == last
+	}
+	return h.size != 0 && uint64(h.size) <= math.MaxUint64-last && h.offset == last+uint64(h.size)
+}
+
+// ReadEntry returns an owned, checksum-validated entry. No WAL lock needs to
 // be held while sending it to a peer or applying it to the engine.
 func (w *WAL) ReadEntry(index uint64) (walEntry, error) {
 	w.mu.Lock()
@@ -212,8 +315,10 @@ func (w *WAL) ReadEntry(index uint64) (walEntry, error) {
 	}
 	r := w.records[index-1]
 	var start int64
+	var last uint64
 	if index > 1 {
-		start = w.records[index-2].end
+		prev := w.records[index-2]
+		start, last = prev.end, prev.offset
 	}
 	data := make([]byte, r.end-start)
 	if _, err := w.file.ReadAt(data, start); err != nil {
@@ -223,25 +328,24 @@ func (w *WAL) ReadEntry(index uint64) (walEntry, error) {
 	if crc32.ChecksumIEEE(data[:end]) != binary.BigEndian.Uint32(data[end:]) {
 		return walEntry{}, ErrChecksum
 	}
-	headerSize := walHeaderSize
-	sizeAndFlag := binary.BigEndian.Uint32(data)
-	offset := binary.BigEndian.Uint64(data[4:])
-	var term uint64
-	if sizeAndFlag&walTermFlag != 0 {
-		headerSize = walTermHeaderSize
-		if end < headerSize {
-			return walEntry{}, ErrOffset
-		}
-		offset = ^offset
-		term = binary.BigEndian.Uint64(data[12:])
+	h, err := readRecordHeader(data[:end])
+	if err != nil {
+		return walEntry{}, err
 	}
-	if offset != r.offset || int64(sizeAndFlag&^walTermFlag) != int64(end-headerSize) {
+	if !h.validOffset(last) || h.offset != r.offset || h.kind != r.kind || h.size != end-h.length {
 		return walEntry{}, ErrOffset
 	}
-	if term != r.term {
+	if h.term != r.term {
 		return walEntry{}, ErrTerm
 	}
-	return walEntry{Term: term, Offset: offset, Payload: data[headerSize:end]}, nil
+	entry := walEntry{Term: h.term, Offset: h.offset, Kind: h.kind}
+	switch h.kind {
+	case entryData:
+		entry.Payload = data[h.length:end]
+	case entryConfiguration:
+		entry.Configuration, err = decodeConfiguration(data[h.length:end])
+	}
+	return entry, err
 }
 
 // TruncateAfter durably removes a conflicting suffix. The Raft caller must
@@ -277,35 +381,68 @@ func (w *WAL) TruncateAfter(index uint64) error {
 // Append persists a payload before returning its end offset.
 // It writes the legacy format, with term zero.
 func (w *WAL) Append(payload []byte) (uint64, error) {
-	return w.append(0, payload, false)
+	return w.append(0, payload, false, entryData, nil)
 }
 
 // AppendTerm persists the term and payload in the same checksummed record.
 func (w *WAL) AppendTerm(term uint64, payload []byte) (uint64, error) {
-	return w.append(term, payload, true)
+	return w.append(term, payload, true, entryData, nil)
 }
 
-func (w *WAL) append(term uint64, payload []byte, withTerm bool) (uint64, error) {
+func (w *WAL) appendRaft(entry *raftv1.LogEntry) (uint64, error) {
+	switch entry.Kind {
+	case entryData:
+		return w.AppendTerm(entry.Term, entry.Payload)
+	case entryConfiguration:
+		if err := validateConfiguration(entry.Configuration); err != nil {
+			return 0, err
+		}
+		body, err := proto.Marshal(entry.Configuration)
+		if err != nil {
+			return 0, err
+		}
+		return w.append(entry.Term, body, true, entryConfiguration, proto.CloneOf(entry.Configuration))
+	case entryNoop:
+		return w.append(entry.Term, nil, true, entryNoop, nil)
+	default:
+		return 0, errors.New("unknown Raft entry kind")
+	}
+}
+
+func (w *WAL) append(term uint64, payload []byte, withTerm bool, kind raftv1.LogEntryKind, config *raftv1.Configuration) (uint64, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if len(payload) == 0 || uint64(len(payload)) >= uint64(walTermFlag) {
+	if kind == entryData && (len(payload) == 0 || uint64(len(payload)) >= uint64(walTermFlag)) {
 		return 0, errors.New("WAL payload size must be between 1 and int32 max")
+	}
+	if kind != entryData && term == 0 {
+		return 0, ErrTerm
 	}
 	if len(w.records) > 0 && term < w.records[len(w.records)-1].term {
 		return 0, ErrTerm
 	}
-	if uint64(len(payload)) > math.MaxUint64-w.lastOffset {
-		return 0, ErrOffset
+	offset := w.lastOffset
+	if kind == entryData {
+		if uint64(len(payload)) > math.MaxUint64-offset {
+			return 0, ErrOffset
+		}
+		offset += uint64(len(payload))
 	}
-	offset := w.lastOffset + uint64(len(payload))
-	header := make([]byte, walHeaderSize)
+	var headerBuffer [walControlHeaderSize]byte
+	header := headerBuffer[:walHeaderSize]
 	binary.BigEndian.PutUint32(header, uint32(len(payload)))
 	binary.BigEndian.PutUint64(header[4:], offset)
 	if withTerm {
-		header = append(header, make([]byte, 8)...)
+		header = headerBuffer[:walTermHeaderSize]
 		binary.BigEndian.PutUint32(header, uint32(len(payload))|walTermFlag)
 		binary.BigEndian.PutUint64(header[4:], ^offset)
 		binary.BigEndian.PutUint64(header[12:], term)
+	}
+	if kind != entryData {
+		header = headerBuffer[:walControlHeaderSize]
+		binary.BigEndian.PutUint32(header, walTermFlag)
+		binary.BigEndian.PutUint32(header[20:], uint32(len(payload)))
+		binary.BigEndian.PutUint32(header[24:], uint32(kind))
 	}
 	hash := crc32.NewIEEE()
 	hash.Write(header)
@@ -329,7 +466,7 @@ func (w *WAL) append(term uint64, payload []byte, withTerm bool) (uint64, error)
 	w.end = position
 	w.metaMu.Lock()
 	w.lastOffset = offset
-	w.records = append(w.records, walRecord{term: term, offset: offset, end: position})
+	w.records = addRecord(w.records, term, offset, position, kind, config)
 	w.metaMu.Unlock()
 	return offset, nil
 }
@@ -344,10 +481,20 @@ func (w *WAL) rollback(cause error) error {
 func (w *WAL) Replay(after uint64, apply func(offset uint64, payload []byte) error) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.scan(after, apply)
+	return w.scan(after, 0, apply)
 }
 
-func (w *WAL) scan(after uint64, apply func(uint64, []byte) error) error {
+func addRecord(records []walRecord, term, offset uint64, end int64, kind raftv1.LogEntryKind, config *raftv1.Configuration) []walRecord {
+	record := walRecord{term: term, offset: offset, end: end, kind: kind, configuration: config}
+	if config != nil {
+		record.configIndex = uint64(len(records)) + 1
+	} else if len(records) != 0 {
+		record.configIndex = records[len(records)-1].configIndex
+	}
+	return append(records, record)
+}
+
+func (w *WAL) scan(after, committed uint64, apply func(uint64, []byte) error) error {
 	info, err := w.file.Stat()
 	if err != nil {
 		return err
@@ -356,87 +503,82 @@ func (w *WAL) scan(after uint64, apply func(uint64, []byte) error) error {
 	var last uint64
 	var records []walRecord
 	found := after == 0
-	headerBuffer := make([]byte, walTermHeaderSize)
+	headerBuffer := make([]byte, walControlHeaderSize)
 	var checksum [walChecksumSize]byte
 	hash := crc32.NewIEEE()
 	buffer := make([]byte, 32*1024)
 	for position < info.Size() {
-		if info.Size()-position < walHeaderSize {
+		remaining := info.Size() - position
+		if remaining < walHeaderSize {
 			break
 		}
-		header := headerBuffer[:walHeaderSize]
+		header := headerBuffer[:min(int64(len(headerBuffer)), remaining)]
 		if _, err := w.file.ReadAt(header, position); err != nil {
 			return err
 		}
-		sizeAndFlag := binary.BigEndian.Uint32(header)
-		size := int64(sizeAndFlag &^ walTermFlag)
-		offset := binary.BigEndian.Uint64(header[4:])
-		if sizeAndFlag&walTermFlag != 0 {
-			offset = ^offset
+		h, err := readRecordHeader(header)
+		if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
+			return fmt.Errorf("%w at byte %d", err, position)
 		}
-		validOffset := size != 0 && uint64(size) <= math.MaxUint64-last && offset == last+uint64(size)
-		headerSize := int64(walHeaderSize)
-		if sizeAndFlag&walTermFlag != 0 {
-			headerSize = walTermHeaderSize
-		}
-		length := headerSize + walChecksumSize + size
-		if length > info.Size()-position {
-			// A complete but inconsistent header is corrupt, not an interrupted
-			// append. Never truncate committed records because size was damaged.
-			if !validOffset {
+		length := int64(h.length) + walChecksumSize + int64(h.size)
+		if err != nil || length > remaining {
+			// Only a consistent header may be an interrupted append.
+			if !h.validOffset(last) {
 				return fmt.Errorf("%w at byte %d", ErrOffset, position)
 			}
 			break
 		}
-		var term uint64
-		if headerSize == walTermHeaderSize {
-			header = headerBuffer[:walTermHeaderSize]
-			if _, err := w.file.ReadAt(header[walHeaderSize:], position+walHeaderSize); err != nil {
-				return err
-			}
-			term = binary.BigEndian.Uint64(header[walHeaderSize:])
-		}
 		hash.Reset()
-		hash.Write(header)
-		reader := io.NewSectionReader(w.file, position+headerSize, size)
-		var payload []byte
-		if apply != nil && offset > after {
-			payload, err = io.ReadAll(io.TeeReader(reader, hash))
+		hash.Write(header[:h.length])
+		reader := io.NewSectionReader(w.file, position+int64(h.length), int64(h.size))
+		var body []byte
+		if h.kind == entryConfiguration || (h.kind == entryData && apply != nil && h.offset > after) {
+			body, err = io.ReadAll(io.TeeReader(reader, hash))
 		} else {
 			_, err = io.CopyBuffer(hash, reader, buffer)
 		}
 		if err != nil {
 			return err
 		}
-		if _, err := w.file.ReadAt(checksum[:], position+headerSize+size); err != nil {
+		if _, err := w.file.ReadAt(checksum[:], position+length-walChecksumSize); err != nil {
 			return err
 		}
 		if binary.BigEndian.Uint32(checksum[:]) != hash.Sum32() {
 			return fmt.Errorf("%w at byte %d", ErrChecksum, position)
 		}
-		if !validOffset {
+		if !h.validOffset(last) {
 			return fmt.Errorf("%w at byte %d", ErrOffset, position)
 		}
-		if len(records) > 0 && term < records[len(records)-1].term {
+		if len(records) > 0 && h.term < records[len(records)-1].term {
 			return fmt.Errorf("%w at byte %d", ErrTerm, position)
 		}
-		records = append(records, walRecord{term: term, offset: offset, end: position + length})
-		if offset == after {
+		var config *raftv1.Configuration
+		if h.kind == entryConfiguration {
+			config, err = decodeConfiguration(body)
+			if err != nil {
+				return fmt.Errorf("invalid WAL configuration at byte %d: %w", position, err)
+			}
+		}
+		records = addRecord(records, h.term, h.offset, position+length, h.kind, config)
+		if h.offset == after {
 			found = true
 		}
-		if offset > after && apply != nil {
+		if h.kind == entryData && h.offset > after && apply != nil {
 			if !found {
 				return ErrOffset
 			}
-			if err := apply(offset, payload); err != nil {
+			if err := apply(h.offset, body); err != nil {
 				return err
 			}
 		}
-		last = offset
+		last = h.offset
 		position += length
 	}
 	if !found {
 		return ErrOffset
+	}
+	if uint64(len(records)) < committed {
+		return errors.New("committed Raft prefix is missing from WAL")
 	}
 	if position != info.Size() {
 		if err := w.file.Truncate(position); err != nil {

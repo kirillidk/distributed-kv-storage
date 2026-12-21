@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"sync"
 
@@ -40,7 +41,12 @@ func (r *replicaRuntime) open(peerConns map[string]*grpc.ClientConn) (err error)
 		return fmt.Errorf("create data directory: %w", err)
 	}
 	walPath := filepath.Join(local.DataDir, "wal")
-	wal, err := OpenWAL(walPath)
+	statePath := walPath + ".raft-state"
+	hard, err := loadRaftState(statePath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("open Raft state: %w", err)
+	}
+	wal, err := openWAL(walPath, hard.CommitIndex)
 	if err != nil {
 		return err
 	}
@@ -74,7 +80,7 @@ func (r *replicaRuntime) open(peerConns map[string]*grpc.ClientConn) (err error)
 		}
 		peers[peer.ID] = raftv1.NewRaftServiceClient(conn)
 	}
-	raft, err := newRaftNode(local.NodeID, peers, wal, walPath+".raft-state", defaultRaftTiming, r.logger)
+	raft, err := newRaftNode(local.NodeID, peers, wal, statePath, defaultRaftTiming, r.logger)
 	if err != nil {
 		return err
 	}

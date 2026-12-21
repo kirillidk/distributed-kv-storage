@@ -38,6 +38,11 @@ func (s raftClientStub) AppendEntries(ctx context.Context, in *raftv1.AppendEntr
 
 func testRaft(t *testing.T, terms ...uint64) *raftNode {
 	t.Helper()
+	return testRaftWithVoters(t, []string{"n1", "n2", "n3"}, terms...)
+}
+
+func testRaftWithVoters(t *testing.T, voters []string, terms ...uint64) *raftNode {
+	t.Helper()
 	dir := t.TempDir()
 	w := openTestWAL(t, filepath.Join(dir, "wal"))
 	for _, term := range terms {
@@ -50,7 +55,13 @@ func testRaft(t *testing.T, terms ...uint64) *raftNode {
 	if err := saveRaftState(path, raftHardState{Term: lastTerm}); err != nil {
 		t.Fatal(err)
 	}
-	r, err := newRaftNode("n1", map[string]raftv1.RaftServiceClient{"n2": raftClientStub{}, "n3": raftClientStub{}}, w, path, defaultRaftTiming, testLogger())
+	peers := make(map[string]raftv1.RaftServiceClient)
+	for _, id := range voters {
+		if id != "n1" {
+			peers[id] = raftClientStub{}
+		}
+	}
+	r, err := newRaftNodeWithVoters("n1", peers, voters, w, path, defaultRaftTiming, testLogger())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -110,7 +110,7 @@ func runNode(ctx context.Context, topology *manifest.Manifest, nodeID string, lo
 		if err := replica.open(peerConns); err != nil {
 			return fmt.Errorf("open replica of shard %q: %w", id, err)
 		}
-		if replica.control.want.Updating && len(replica.raft.peers) > 0 {
+		if replica.control.want.Updating && !replica.raft.soloVoterLocked() {
 			replica.raft.maintenance = true
 		}
 		defer func() { runErr = errors.Join(runErr, replica.close()) }()
