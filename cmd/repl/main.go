@@ -76,6 +76,7 @@ func run(args []string, logger *slog.Logger) error {
 func runLearner(ctx context.Context, args []string, logger *slog.Logger) error {
 	flags := flag.NewFlagSet("repl learner", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
+	manifestPath := flags.String("manifest", "", "trusted expanded manifest containing the learner")
 	clusterID := flags.String("cluster-id", "", "cluster ID")
 	shardID := flags.String("shard-id", "", "shard ID")
 	nodeID := flags.String("node-id", "", "learner node ID")
@@ -99,6 +100,16 @@ func runLearner(ctx context.Context, args []string, logger *slog.Logger) error {
 	})
 	if err := flags.Parse(args); err != nil {
 		return err
+	}
+	if *manifestPath != "" {
+		if *nodeID == "" || flags.NArg() != 0 {
+			return errors.New("usage: repl --learner --manifest PATH --node-id ID")
+		}
+		topology, err := manifest.Load(*manifestPath)
+		if err != nil {
+			return err
+		}
+		return repl.RunLearnerManifest(ctx, topology, *nodeID, os.Getenv(repl.ManifestTokenEnv), logger)
 	}
 	if flags.NArg() != 0 || len(command) == 0 {
 		return errors.New("usage: repl --learner --cluster-id ID --shard-id ID --node-id ID --repl-listen HOST:PORT --repl-connect HOST:PORT --engine-address HOST:PORT --engine-command ARG... --source-peer ID=HOST:PORT --data-dir PATH")

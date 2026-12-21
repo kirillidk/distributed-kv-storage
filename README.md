@@ -372,6 +372,30 @@ To remove this deployment and its data, run `kvctl cluster destroy demo`
 and type the cluster ID when prompted. Use `--yes` for a noninteractive
 invocation.
 
+## Live column addition demo
+
+Start the existing three-shard demo from a clean temporary data directory.
+After `column.yaml` is running, use the trusted expanded manifest to add D.
+The command starts one multi-shard learner, applies one shard at a time, and
+prints the JoinShard phases.
+
+```sh
+go build -o .demo-bin/repl ./cmd/repl
+export REPL_MANIFEST_TOKEN="$(cat .demo-data/final-compression/manifest-token)"
+go run ./cmd/repl manifest plan \
+  --current examples/final/column.yaml \
+  --desired examples/final/with-d.yaml
+go run ./cmd/repl manifest apply \
+  --current examples/final/column.yaml \
+  --desired examples/final/with-d.yaml \
+  --batch-size 1 --timeout 10m
+```
+
+The plan reports one new repl, three engines, three membership transitions and
+zero existing engine replacements. Repeat `apply` to query the same operation
+without adding another voter. Restart the four repl processes with
+`examples/final/with-d.yaml` to use the persisted expanded topology.
+
 ## Development
 
 Go and [Buf](https://buf.build/docs/cli/) are required. Generator versions are

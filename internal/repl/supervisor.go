@@ -56,7 +56,19 @@ func RunLearner(ctx context.Context, config LearnerConfig, token string, logger 
 	if err != nil {
 		return err
 	}
-	return runNodeOptions(ctx, topology, config.NodeID, logger, nil, nil, token, config.Voters, true)
+	return runNodeOptions(ctx, topology, config.NodeID, logger, nil, nil, token, config.Voters, nil, true)
+}
+
+func RunLearnerManifest(ctx context.Context, topology *manifest.Manifest, nodeID, token string, logger *slog.Logger) error {
+	voters := make(map[string][]string)
+	for _, shard := range topology.Shards {
+		for _, replica := range shard.Replicas {
+			if replica.NodeID != nodeID {
+				voters[shard.ID] = append(voters[shard.ID], replica.NodeID)
+			}
+		}
+	}
+	return runNodeOptions(ctx, topology, nodeID, logger, nil, nil, token, nil, voters, true)
 }
 
 func runOnListener(ctx context.Context, topology *manifest.Manifest, nodeID string, logger *slog.Logger, listener net.Listener) error {
@@ -64,10 +76,10 @@ func runOnListener(ctx context.Context, topology *manifest.Manifest, nodeID stri
 }
 
 func runNode(ctx context.Context, topology *manifest.Manifest, nodeID string, logger *slog.Logger, listener net.Listener, state *manifestState, token string) (runErr error) {
-	return runNodeOptions(ctx, topology, nodeID, logger, listener, state, token, nil, false)
+	return runNodeOptions(ctx, topology, nodeID, logger, listener, state, token, nil, nil, false)
 }
 
-func runNodeOptions(ctx context.Context, topology *manifest.Manifest, nodeID string, logger *slog.Logger, listener net.Listener, state *manifestState, token string, initialVoters []string, learner bool) (runErr error) {
+func runNodeOptions(ctx context.Context, topology *manifest.Manifest, nodeID string, logger *slog.Logger, listener net.Listener, state *manifestState, token string, initialVoters []string, initialVotersByShard map[string][]string, learner bool) (runErr error) {
 	if listener != nil {
 		defer listener.Close()
 	}
@@ -125,12 +137,14 @@ func runNodeOptions(ctx context.Context, topology *manifest.Manifest, nodeID str
 			engineHandler = teeLogHandler{console, slog.NewJSONHandler(logs.engines[id], nil)}
 		}
 		replica := &replicaRuntime{
-			placement:     placement,
-			replAddr:      node.Repl.ConnectAddr,
-			initialVoters: slices.Clone(initialVoters),
-			logger:        logger.With("shard_id", id),
-			engineLogger:  slog.New(engineHandler).With("node_id", nodeID, "shard_id", id),
-			control:       engineControl{want: engineSettings{Engine: placement.Engine}, wake: make(chan struct{}, 1)},
+			placement:            placement,
+			replAddr:             node.Repl.ConnectAddr,
+			learner:              learner,
+			initialVoters:        slices.Clone(initialVoters),
+			initialVotersByShard: initialVotersByShard,
+			logger:               logger.With("shard_id", id),
+			engineLogger:         slog.New(engineHandler).With("node_id", nodeID, "shard_id", id),
+			control:              engineControl{want: engineSettings{Engine: placement.Engine}, wake: make(chan struct{}, 1)},
 		}
 		if state != nil || learner {
 			replica.guardPath = filepath.Join(placement.DataDir, "wal.engine.lock")
