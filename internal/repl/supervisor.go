@@ -34,11 +34,40 @@ func Run(ctx context.Context, topology *manifest.Manifest, nodeID, stateDir, tok
 	return runNode(ctx, topology, nodeID, logger, nil, state, token)
 }
 
+type LearnerPeer struct {
+	ID       string
+	ReplAddr string
+}
+
+type LearnerConfig struct {
+	ClusterID   string
+	ShardID     string
+	NodeID      string
+	ReplListen  string
+	ReplConnect string
+	Engine      manifest.Engine
+	DataDir     string
+	Source      []LearnerPeer
+	Voters      []string
+}
+
+func RunLearner(ctx context.Context, config LearnerConfig, token string, logger *slog.Logger) error {
+	topology, err := learnerManifest(config)
+	if err != nil {
+		return err
+	}
+	return runNodeOptions(ctx, topology, config.NodeID, logger, nil, nil, token, config.Voters, true)
+}
+
 func runOnListener(ctx context.Context, topology *manifest.Manifest, nodeID string, logger *slog.Logger, listener net.Listener) error {
 	return runNode(ctx, topology, nodeID, logger, listener, nil, "")
 }
 
 func runNode(ctx context.Context, topology *manifest.Manifest, nodeID string, logger *slog.Logger, listener net.Listener, state *manifestState, token string) (runErr error) {
+	return runNodeOptions(ctx, topology, nodeID, logger, listener, state, token, nil, false)
+}
+
+func runNodeOptions(ctx context.Context, topology *manifest.Manifest, nodeID string, logger *slog.Logger, listener net.Listener, state *manifestState, token string, initialVoters []string, learner bool) (runErr error) {
 	if listener != nil {
 		defer listener.Close()
 	}
@@ -96,11 +125,13 @@ func runNode(ctx context.Context, topology *manifest.Manifest, nodeID string, lo
 			engineHandler = teeLogHandler{console, slog.NewJSONHandler(logs.engines[id], nil)}
 		}
 		replica := &replicaRuntime{
-			placement:    placement,
-			replAddr:     node.Repl.ConnectAddr,
-			logger:       logger.With("shard_id", id),
-			engineLogger: slog.New(engineHandler).With("node_id", nodeID, "shard_id", id),
-			control:      engineControl{want: engineSettings{Engine: placement.Engine}, wake: make(chan struct{}, 1)},
+			placement:     placement,
+			replAddr:      node.Repl.ConnectAddr,
+			learner:       learner,
+			initialVoters: slices.Clone(initialVoters),
+			logger:        logger.With("shard_id", id),
+			engineLogger:  slog.New(engineHandler).With("node_id", nodeID, "shard_id", id),
+			control:       engineControl{want: engineSettings{Engine: placement.Engine}, wake: make(chan struct{}, 1)},
 		}
 		if state != nil {
 			replica.manifestState = state

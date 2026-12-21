@@ -11,6 +11,62 @@ service ReplAdminService {
   rpc GetManifestStatus(GetManifestStatusRequest) returns (GetManifestStatusResponse);
   rpc ReplaceEngine(ReplaceEngineRequest) returns (ReplaceEngineResponse);
   rpc TransferShardLeadership(TransferShardLeadershipRequest) returns (TransferShardLeadershipResponse);
+  rpc JoinShard(JoinShardRequest) returns (JoinShardResponse);
+  rpc GetJoinStatus(GetJoinStatusRequest) returns (JoinShardResponse);
+}
+
+// JoinShard is the small, authenticated control plane used by the next
+// deployment task. It intentionally carries the checked transport addresses
+// instead of accepting a node from an unverified manifest diff.
+message JoinShardRequest {
+  string cluster_id = 1;
+  string shard_id = 2;
+  string operation_id = 3;
+  string revision = 4;
+  repeated string source_voters = 5;
+  string node_id = 6;
+  string repl_address = 7;
+  string engine_address = 8;
+  string data_dir = 9;
+  repeated string engine_command = 10;
+  repeated string source_node_ids = 11;
+  repeated string source_repl_addresses = 12;
+}
+
+message GetJoinStatusRequest {
+  string cluster_id = 1;
+  string shard_id = 2;
+  string operation_id = 3;
+  string node_id = 4;
+}
+
+enum JoinPhase {
+  JOIN_PHASE_UNSPECIFIED = 0;
+  JOIN_PHASE_LEARNER = 1;
+  JOIN_PHASE_CATCHING_UP = 2;
+  JOIN_PHASE_JOINT = 3;
+  JOIN_PHASE_FINAL = 4;
+  JOIN_PHASE_COMPLETED = 5;
+  JOIN_PHASE_FAILED = 6;
+}
+
+message JoinReplicaStatus {
+  string node_id = 1;
+  bool ready = 2;
+  uint64 applied_offset = 3;
+  uint64 commit_offset = 4;
+  uint64 raft_index = 5;
+  string error = 6;
+}
+
+message JoinShardResponse {
+  string operation_id = 1;
+  JoinPhase phase = 2;
+  JoinReplicaStatus target = 3;
+  uint64 catchup_index = 4;
+  uint64 catchup_offset = 5;
+  string leader_id = 6;
+  string reason = 7;
 }
 
 message ApplyManifestRequest {

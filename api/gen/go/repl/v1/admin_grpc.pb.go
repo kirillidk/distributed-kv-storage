@@ -24,6 +24,8 @@ const (
 	ReplAdminService_GetManifestStatus_FullMethodName       = "/repl.v1.ReplAdminService/GetManifestStatus"
 	ReplAdminService_ReplaceEngine_FullMethodName           = "/repl.v1.ReplAdminService/ReplaceEngine"
 	ReplAdminService_TransferShardLeadership_FullMethodName = "/repl.v1.ReplAdminService/TransferShardLeadership"
+	ReplAdminService_JoinShard_FullMethodName               = "/repl.v1.ReplAdminService/JoinShard"
+	ReplAdminService_GetJoinStatus_FullMethodName           = "/repl.v1.ReplAdminService/GetJoinStatus"
 )
 
 // ReplAdminServiceClient is the client API for ReplAdminService service.
@@ -37,6 +39,8 @@ type ReplAdminServiceClient interface {
 	GetManifestStatus(ctx context.Context, in *GetManifestStatusRequest, opts ...grpc.CallOption) (*GetManifestStatusResponse, error)
 	ReplaceEngine(ctx context.Context, in *ReplaceEngineRequest, opts ...grpc.CallOption) (*ReplaceEngineResponse, error)
 	TransferShardLeadership(ctx context.Context, in *TransferShardLeadershipRequest, opts ...grpc.CallOption) (*TransferShardLeadershipResponse, error)
+	JoinShard(ctx context.Context, in *JoinShardRequest, opts ...grpc.CallOption) (*JoinShardResponse, error)
+	GetJoinStatus(ctx context.Context, in *GetJoinStatusRequest, opts ...grpc.CallOption) (*JoinShardResponse, error)
 }
 
 type replAdminServiceClient struct {
@@ -97,6 +101,26 @@ func (c *replAdminServiceClient) TransferShardLeadership(ctx context.Context, in
 	return out, nil
 }
 
+func (c *replAdminServiceClient) JoinShard(ctx context.Context, in *JoinShardRequest, opts ...grpc.CallOption) (*JoinShardResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(JoinShardResponse)
+	err := c.cc.Invoke(ctx, ReplAdminService_JoinShard_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *replAdminServiceClient) GetJoinStatus(ctx context.Context, in *GetJoinStatusRequest, opts ...grpc.CallOption) (*JoinShardResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(JoinShardResponse)
+	err := c.cc.Invoke(ctx, ReplAdminService_GetJoinStatus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ReplAdminServiceServer is the server API for ReplAdminService service.
 // All implementations must embed UnimplementedReplAdminServiceServer
 // for forward compatibility.
@@ -108,6 +132,8 @@ type ReplAdminServiceServer interface {
 	GetManifestStatus(context.Context, *GetManifestStatusRequest) (*GetManifestStatusResponse, error)
 	ReplaceEngine(context.Context, *ReplaceEngineRequest) (*ReplaceEngineResponse, error)
 	TransferShardLeadership(context.Context, *TransferShardLeadershipRequest) (*TransferShardLeadershipResponse, error)
+	JoinShard(context.Context, *JoinShardRequest) (*JoinShardResponse, error)
+	GetJoinStatus(context.Context, *GetJoinStatusRequest) (*JoinShardResponse, error)
 	mustEmbedUnimplementedReplAdminServiceServer()
 }
 
@@ -132,6 +158,12 @@ func (UnimplementedReplAdminServiceServer) ReplaceEngine(context.Context, *Repla
 }
 func (UnimplementedReplAdminServiceServer) TransferShardLeadership(context.Context, *TransferShardLeadershipRequest) (*TransferShardLeadershipResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method TransferShardLeadership not implemented")
+}
+func (UnimplementedReplAdminServiceServer) JoinShard(context.Context, *JoinShardRequest) (*JoinShardResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method JoinShard not implemented")
+}
+func (UnimplementedReplAdminServiceServer) GetJoinStatus(context.Context, *GetJoinStatusRequest) (*JoinShardResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetJoinStatus not implemented")
 }
 func (UnimplementedReplAdminServiceServer) mustEmbedUnimplementedReplAdminServiceServer() {}
 func (UnimplementedReplAdminServiceServer) testEmbeddedByValue()                          {}
@@ -244,6 +276,42 @@ func _ReplAdminService_TransferShardLeadership_Handler(srv interface{}, ctx cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ReplAdminService_JoinShard_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(JoinShardRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ReplAdminServiceServer).JoinShard(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ReplAdminService_JoinShard_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ReplAdminServiceServer).JoinShard(ctx, req.(*JoinShardRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ReplAdminService_GetJoinStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetJoinStatusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ReplAdminServiceServer).GetJoinStatus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ReplAdminService_GetJoinStatus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ReplAdminServiceServer).GetJoinStatus(ctx, req.(*GetJoinStatusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ReplAdminService_ServiceDesc is the grpc.ServiceDesc for ReplAdminService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -270,6 +338,14 @@ var ReplAdminService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "TransferShardLeadership",
 			Handler:    _ReplAdminService_TransferShardLeadership_Handler,
+		},
+		{
+			MethodName: "JoinShard",
+			Handler:    _ReplAdminService_JoinShard_Handler,
+		},
+		{
+			MethodName: "GetJoinStatus",
+			Handler:    _ReplAdminService_GetJoinStatus_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

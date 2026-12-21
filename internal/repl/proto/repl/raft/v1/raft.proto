@@ -50,6 +50,12 @@ message Configuration {
   // Empty for a stable configuration. Otherwise both sets require a majority.
   repeated string old_voters = 2;
   repeated string voters = 3;
+  repeated PeerAddress peer_addresses = 4;
+}
+
+message PeerAddress {
+  string node_id = 1;
+  string repl_address = 2;
 }
 
 message LogEntry {

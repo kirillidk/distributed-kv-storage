@@ -1,0 +1,174 @@
+package repl
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	replv1 "github.com/kirillidk/distributed-kv-storage/api/gen/go/repl/v1"
+	"github.com/kirillidk/distributed-kv-storage/internal/manifest"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+)
+
+func TestJoinShardWithRealReplProcesses(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds four repl processes and engines")
+	}
+	dir := t.TempDir()
+	replBin := buildTestBinary(t, dir, "repl")
+	engineBin := buildTestBinary(t, dir, "kv-engine")
+	proxyBin := buildTestBinary(t, dir, "grpc-proxy")
+	kvctlBin := buildTestBinary(t, dir, "kvctl")
+	addresses := make([]string, 8)
+	for i := range addresses {
+		addresses[i] = freeAddress(t)
+	}
+	manifestText := fmt.Sprintf(`version: 1
+cluster_id: join-process
+nodes:
+  - id: a
+    repl: {listen_addr: %s, connect_addr: %s}
+  - id: b
+    repl: {listen_addr: %s, connect_addr: %s}
+  - id: c
+    repl: {listen_addr: %s, connect_addr: %s}
+shards:
+  - id: main
+    replicas:
+      - node_id: a
+        data_dir: %q
+        engine: {connect_addr: %s, command: [%q, --host, 127.0.0.1, --port, %q, --metrics-listen, 127.0.0.1:0], restart_delay: 50ms, shutdown_timeout: 1s}
+      - node_id: b
+        data_dir: %q
+        engine: {connect_addr: %s, command: [%q, --host, 127.0.0.1, --port, %q, --metrics-listen, 127.0.0.1:0], restart_delay: 50ms, shutdown_timeout: 1s}
+      - node_id: c
+        data_dir: %q
+        engine: {connect_addr: %s, command: [%q, --host, 127.0.0.1, --port, %q, --metrics-listen, 127.0.0.1:0], restart_delay: 50ms, shutdown_timeout: 1s}
+`, addresses[0], addresses[0], addresses[1], addresses[1], addresses[2], addresses[2],
+		filepath.Join(dir, "a"), addresses[3], engineBin, strings.TrimPrefix(addresses[3], "127.0.0.1:"),
+		filepath.Join(dir, "b"), addresses[4], engineBin, strings.TrimPrefix(addresses[4], "127.0.0.1:"),
+		filepath.Join(dir, "c"), addresses[5], engineBin, strings.TrimPrefix(addresses[5], "127.0.0.1:"))
+	manifestPath := filepath.Join(dir, "cluster.yaml")
+	require.NoError(t, os.WriteFile(manifestPath, []byte(manifestText), 0600))
+	m, err := manifest.Load(manifestPath)
+	require.NoError(t, err)
+	t.Setenv(ManifestTokenEnv, "join-process-token")
+	start := func(args ...string) *rolloutProcess { return startRolloutProcess(t, replBin, args...) }
+	baseArgs := func(id string) []string {
+		return []string{"--manifest", manifestPath, "--node-id", id, "--state-dir", filepath.Join(dir, "state")}
+	}
+	processes := []*rolloutProcess{start(baseArgs("a")...), start(baseArgs("b")...), start(baseArgs("c")...)}
+	proxyAddr := addresses[6]
+	proxy := startRolloutProcess(t, proxyBin, "--manifest", manifestPath, "--listen", proxyAddr)
+	_ = proxy
+	ctx, cancel := context.WithTimeout(t.Context(), 75*time.Second)
+	defer cancel()
+	clients := make(map[string]replv1.ReplAdminServiceClient)
+	for _, node := range m.Nodes {
+		conn, err := grpc.NewClient(node.Repl.ConnectAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		require.NoError(t, err)
+		t.Cleanup(func() { conn.Close() })
+		clients[node.ID] = replv1.NewReplAdminServiceClient(conn)
+	}
+	wait := func(check func() bool) { require.Eventually(t, check, 20*time.Second, 50*time.Millisecond) }
+	wait(func() bool {
+		for id := range clients {
+			status, err := clients[id].GetManifestStatus(ctx, &replv1.GetManifestStatusRequest{ClusterId: m.ClusterID, ShardId: "main"})
+			if err != nil || len(status.GetReplicas()) != 1 || !status.Replicas[0].Ready {
+				return false
+			}
+		}
+		return true
+	})
+	set := func(key, value string) {
+		cmd := exec.CommandContext(ctx, kvctlBin, "--address", proxyAddr, "set", key, value, "0")
+		require.NoError(t, cmd.Run())
+	}
+	set("before-a", "one")
+	set("before-b", "two")
+
+	dRepl, dEngine := addresses[7], freeAddress(t)
+	dirD := filepath.Join(dir, "d")
+	source := []string{"a", "b", "c"}
+	dArgs := []string{"--learner", "--cluster-id", m.ClusterID, "--shard-id", "main", "--node-id", "d", "--repl-listen", dRepl, "--repl-connect", dRepl, "--engine-address", dEngine, "--data-dir", dirD}
+	for _, arg := range []string{engineBin, "--host", "127.0.0.1", "--port", strings.TrimPrefix(dEngine, "127.0.0.1:"), "--metrics-listen", "127.0.0.1:0"} {
+		dArgs = append(dArgs, "--engine-command="+arg)
+	}
+	for _, id := range source {
+		node, err := m.FindNode(id)
+		require.NoError(t, err)
+		dArgs = append(dArgs, "--source-peer="+id+"="+node.Repl.ConnectAddr)
+	}
+	d := startRolloutProcess(t, replBin, dArgs...)
+	_ = d
+	dConn, err := grpc.NewClient(dRepl, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	t.Cleanup(func() { dConn.Close() })
+	dAdmin := replv1.NewReplAdminServiceClient(dConn)
+	wait(func() bool {
+		status, err := dAdmin.GetManifestStatus(ctx, &replv1.GetManifestStatusRequest{ClusterId: m.ClusterID, ShardId: "main"})
+		return err == nil && len(status.GetReplicas()) == 1
+	})
+	var leader replv1.ReplAdminServiceClient
+	var leaderID string
+	for id, client := range clients {
+		status, err := client.GetManifestStatus(ctx, &replv1.GetManifestStatusRequest{ClusterId: m.ClusterID, ShardId: "main"})
+		if err == nil && len(status.GetReplicas()) == 1 && status.Replicas[0].LeaderId == id {
+			leader, leaderID = client, id
+		}
+	}
+	require.NotNil(t, leader)
+	req := &replv1.JoinShardRequest{ClusterId: m.ClusterID, ShardId: "main", OperationId: "join-d-1", Revision: m.Revision(),
+		SourceVoters: source, NodeId: "d", ReplAddress: dRepl, EngineAddress: dEngine, DataDir: dirD,
+		EngineCommand: []string{engineBin}, SourceNodeIds: source, SourceReplAddresses: []string{addresses[0], addresses[1], addresses[2]}}
+	signed, err := signedManifestContext(ctx, ManifestTokenEnvValue(), replv1.ReplAdminService_JoinShard_FullMethodName, req)
+	require.NoError(t, err)
+	response, err := leader.JoinShard(signed, req)
+	require.NoError(t, err, "leader %s", leaderID)
+	require.GreaterOrEqual(t, int(response.Phase), int(replv1.JoinPhase_JOIN_PHASE_LEARNER))
+	statusRequest := &replv1.GetJoinStatusRequest{ClusterId: m.ClusterID, ShardId: "main", OperationId: req.OperationId, NodeId: "d"}
+	joined := false
+	wait(func() bool {
+		signed, _ := signedManifestContext(ctx, ManifestTokenEnvValue(), replv1.ReplAdminService_GetJoinStatus_FullMethodName, statusRequest)
+		response, err := leader.GetJoinStatus(signed, statusRequest)
+		if err == nil && response.Phase == replv1.JoinPhase_JOIN_PHASE_COMPLETED {
+			joined = true
+			return true
+		}
+		if err == nil && response.GetReason() != "" {
+			t.Logf("join phase=%s reason=%s target=%v", response.Phase, response.Reason, response.Target)
+		}
+		return false
+	})
+	require.True(t, joined)
+	signed, err = signedManifestContext(ctx, ManifestTokenEnvValue(), replv1.ReplAdminService_JoinShard_FullMethodName, req)
+	require.NoError(t, err)
+	repeated, err := leader.JoinShard(signed, req)
+	require.NoError(t, err)
+	require.Equal(t, replv1.JoinPhase_JOIN_PHASE_COMPLETED, repeated.Phase)
+	set("after-d", "three")
+	for _, p := range processes {
+		p.killAndWait(t)
+	}
+	d.killAndWait(t)
+	processes = []*rolloutProcess{start(baseArgs("a")...), start(baseArgs("b")...), start(baseArgs("c")...)}
+	d = startRolloutProcess(t, replBin, dArgs...)
+	wait(func() bool {
+		for _, key := range []string{"before-a", "before-b", "after-d"} {
+			cmd := exec.CommandContext(ctx, kvctlBin, "--address", proxyAddr, "get", key)
+			if output, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(output), "value:") {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+func ManifestTokenEnvValue() string { return "join-process-token" }

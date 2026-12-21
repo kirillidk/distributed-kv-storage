@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"net"
 	"os"
 	"slices"
 	"strings"
@@ -13,7 +14,9 @@ import (
 	"unicode/utf8"
 
 	raftv1 "github.com/kirillidk/distributed-kv-storage/internal/repl/gen/go/repl/raft/v1"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
@@ -45,6 +48,16 @@ func validateConfiguration(config *raftv1.Configuration) error {
 			}
 			seen[id] = true
 		}
+	}
+	seenAddresses := make(map[string]bool, len(config.PeerAddresses))
+	for _, peer := range config.PeerAddresses {
+		if !validVoterID(peer.GetNodeId()) || !slices.Contains(config.Voters, peer.GetNodeId()) || seenAddresses[peer.GetNodeId()] {
+			return errors.New("invalid or duplicate Raft peer address")
+		}
+		if _, _, err := net.SplitHostPort(peer.GetReplAddress()); err != nil {
+			return fmt.Errorf("invalid Raft peer address %q", peer.GetReplAddress())
+		}
+		seenAddresses[peer.GetNodeId()] = true
 	}
 	return nil
 }
@@ -197,6 +210,105 @@ func (r *raftNode) knownVotersLocked(config *raftv1.Configuration) bool {
 	return true
 }
 
+// addLearner attaches a durable transport without changing membership. The
+// caller owns the connection until the raft node is closed. A learner is
+// deliberately absent from all quorum calculations until a configuration
+// record is committed.
+func (r *raftNode) addLearner(id string, client raftv1.RaftServiceClient, closeFn func() error) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !validVoterID(id) || id == r.id || client == nil {
+		return errors.New("invalid learner")
+	}
+	if existing := r.peers[id]; existing != nil {
+		return nil
+	}
+	last, _ := r.wal.LastEntry()
+	r.peers[id] = client
+	if !containsVoter(r.configuration, id) {
+		r.learners[id] = true
+	}
+	if closeFn != nil {
+		r.peerClosers[id] = closeFn
+	}
+	if r.nextIndex == nil {
+		r.nextIndex = make(map[string]uint64)
+		r.matchIndex = make(map[string]uint64)
+		r.recentAcks = make(map[string]raftAck)
+	}
+	r.nextIndex[id] = last + 1
+	r.matchIndex[id] = 0
+	r.replicateSoonLocked()
+	return nil
+}
+
+func (r *raftNode) setPeerAddress(id, address string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if id != "" && address != "" {
+		r.peerAddresses[id] = address
+	}
+}
+
+func (r *raftNode) applyConfigurationTransport(config *raftv1.Configuration) {
+	if config == nil {
+		return
+	}
+	r.mu.Lock()
+	for _, peer := range config.PeerAddresses {
+		if peer.GetNodeId() != "" && peer.GetReplAddress() != "" {
+			r.peerAddresses[peer.GetNodeId()] = peer.GetReplAddress()
+		}
+	}
+	addresses := make(map[string]string, len(r.peerAddresses))
+	for id, address := range r.peerAddresses {
+		if id != r.id && r.peers[id] == nil && containsVoter(config, id) {
+			addresses[id] = address
+		}
+	}
+	r.mu.Unlock()
+	for id, address := range addresses {
+		conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithDisableRetry())
+		if err != nil {
+			continue
+		}
+		if err := r.addLearner(id, raftv1.NewRaftServiceClient(conn), conn.Close); err != nil {
+			_ = conn.Close()
+		}
+	}
+}
+
+func (r *raftNode) peerConfigurationLocked(voters []string) []*raftv1.PeerAddress {
+	result := make([]*raftv1.PeerAddress, 0, len(voters))
+	for _, id := range voters {
+		if address := r.peerAddresses[id]; address != "" {
+			result = append(result, &raftv1.PeerAddress{NodeId: id, ReplAddress: address})
+		}
+	}
+	return result
+}
+
+func (r *raftNode) closeDynamicPeers() error {
+	r.mu.Lock()
+	closers := make([]func() error, 0, len(r.peerClosers))
+	for id, closeFn := range r.peerClosers {
+		closers = append(closers, closeFn)
+		delete(r.peerClosers, id)
+	}
+	r.mu.Unlock()
+	var err error
+	for _, closeFn := range closers {
+		err = errors.Join(err, closeFn())
+	}
+	return err
+}
+
+func (r *raftNode) isVoter() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return containsVoter(r.configuration, r.id)
+}
+
 // proposeJoint durably appends the transition on the current leader. The
 // caller must first register new transports and check their catch-up. The
 // final configuration is proposed by the Raft loop, even without KV writes.
@@ -216,7 +328,9 @@ func (r *raftNode) proposeJoint(ctx context.Context, voters []string) error {
 	if len(r.configuration.OldVoters) != 0 || r.configIndex != r.committedConfigIndex {
 		return status.Error(codes.FailedPrecondition, "another membership change is in progress")
 	}
-	config := &raftv1.Configuration{Version: membershipVersion, OldVoters: r.configuration.Voters, Voters: sortedVoters(voters)}
+	newVoters := sortedVoters(voters)
+	config := &raftv1.Configuration{Version: membershipVersion, OldVoters: r.configuration.Voters, Voters: newVoters,
+		PeerAddresses: r.peerConfigurationLocked(newVoters)}
 	if err := statusForConfiguration(config); err != nil {
 		return err
 	}
@@ -261,7 +375,8 @@ func (r *raftNode) progressMembershipLocked() error {
 		if len(r.configuration.OldVoters) == 0 {
 			return nil
 		}
-		final := &raftv1.Configuration{Version: membershipVersion, Voters: r.configuration.Voters}
+		final := &raftv1.Configuration{Version: membershipVersion, Voters: r.configuration.Voters,
+			PeerAddresses: r.peerConfigurationLocked(r.configuration.Voters)}
 		return r.appendControlLocked(entryConfiguration, final)
 	}
 	// A new leader cannot commit inherited entries by counting replicas in

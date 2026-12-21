@@ -84,7 +84,7 @@ func (r *replicaRuntime) updateStatus() *replv1.ManifestReplicaStatus {
 	return &replv1.ManifestReplicaStatus{
 		ShardId: r.placement.Shard.ShardID, ColumnId: r.placement.Column(),
 		EngineRevision: c.want.Engine.Revision(), Generation: c.want.Generation,
-		Ready:         running && !c.want.Updating && r.proposals.serving.Load(),
+		Ready:         running && !c.want.Updating && r.proposals.serving.Load() && (!r.learner || r.raft.isVoter()),
 		AppliedOffset: applied, CommitOffset: raft.CommitOffset,
 		RecoveryOffset: c.want.RecoveryOffset, Pid: int64(c.pid), Error: cmp.Or(c.err, c.recoveryError),
 		Term: raft.Term, LeaderId: raft.LeaderID, HasQuorum: raft.HasQuorum,

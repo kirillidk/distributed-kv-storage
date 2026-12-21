@@ -33,6 +33,8 @@ type replicaRuntime struct {
 	manifestState        *manifestState
 	guardPath            string
 	setRaftHealth        func(bool)
+	learner              bool
+	initialVoters        []string
 }
 
 func (r *replicaRuntime) open(peerConns map[string]*grpc.ClientConn) (err error) {
@@ -80,11 +82,21 @@ func (r *replicaRuntime) open(peerConns map[string]*grpc.ClientConn) (err error)
 		}
 		peers[peer.ID] = raftv1.NewRaftServiceClient(conn)
 	}
-	raft, err := newRaftNode(local.NodeID, peers, wal, statePath, defaultRaftTiming, r.logger)
+	var raft *raftNode
+	if len(r.initialVoters) != 0 {
+		raft, err = newRaftNodeWithVoters(local.NodeID, peers, r.initialVoters, wal, statePath, defaultRaftTiming, r.logger)
+	} else {
+		raft, err = newRaftNode(local.NodeID, peers, wal, statePath, defaultRaftTiming, r.logger)
+	}
 	if err != nil {
 		return err
 	}
 	raft.clusterID, raft.shardID = local.Shard.ClusterID, local.Shard.ShardID
+	raft.setPeerAddress(local.NodeID, r.replAddr)
+	for _, peer := range local.Peers {
+		raft.setPeerAddress(peer.ID, peer.Repl.ConnectAddr)
+	}
+	raft.applyConfigurationTransport(raft.configuration)
 	r.raft = raft
 	r.engineConn = engineConn
 	r.proposals = &proposalServer{wal: wal, raft: raft, engine: enginev1.NewEngineServiceClient(engineConn)}
@@ -100,14 +112,14 @@ func (r *replicaRuntime) registerHealth(healthServer *health.Server, onlyReplica
 			state = healthpb.HealthCheckResponse_SERVING
 		}
 		healthServer.SetServingStatus(service+"/"+r.placement.Shard.ShardID, state)
-		if onlyReplica {
+		if onlyReplica || r.learner {
 			healthServer.SetServingStatus(service, state)
 		}
 	}
 	var mu sync.Mutex
 	var engineReady, leaderReady bool
 	update := func() {
-		setHealth(replv1.ReplService_ServiceDesc.ServiceName, engineReady && leaderReady)
+		setHealth(replv1.ReplService_ServiceDesc.ServiceName, engineReady && (leaderReady || r.learner))
 	}
 	update()
 	r.raft.onLeaderChange = func(ready bool) {
@@ -128,7 +140,7 @@ func (r *replicaRuntime) registerHealth(healthServer *health.Server, onlyReplica
 }
 
 func (r *replicaRuntime) close() error {
-	return errors.Join(r.engineConn.Close(), r.proposals.wal.Close())
+	return errors.Join(r.raft.closeDynamicPeers(), r.engineConn.Close(), r.proposals.wal.Close())
 }
 
 func (r *replicaRuntime) run(parent context.Context) error {

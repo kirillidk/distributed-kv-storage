@@ -108,7 +108,7 @@ func (r *raftNode) planAppendLocked(in *raftv1.AppendEntriesRequest) (int, error
 		if entry.Kind == entryConfiguration {
 			// A follower may receive joint and final together. LeaderCommit then
 			// proves that the joint record was committed before final was proposed.
-			if configIndex > committed || (i >= replace && !r.knownVotersLocked(entry.Configuration)) {
+			if configIndex > committed || (i >= replace && !r.knownVotersLocked(entry.Configuration) && !configurationKnownByLeader(entry.Configuration, in.LeaderConfiguration)) {
 				return 0, status.Error(codes.InvalidArgument, "previous configuration is uncommitted or a voter is unknown")
 			}
 			if err := validateTransition(config, entry.Configuration); err != nil {
@@ -118,6 +118,27 @@ func (r *raftNode) planAppendLocked(in *raftv1.AppendEntriesRequest) (int, error
 		}
 	}
 	return replace, nil
+}
+
+func configurationKnownByLeader(config, leader *raftv1.Configuration) bool {
+	if leader == nil {
+		return false
+	}
+	known := make(map[string]bool, len(leader.OldVoters)+len(leader.Voters))
+	for _, id := range leader.OldVoters {
+		known[id] = true
+	}
+	for _, id := range leader.Voters {
+		known[id] = true
+	}
+	for _, voters := range [][]string{config.OldVoters, config.Voters} {
+		for _, id := range voters {
+			if !known[id] {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (r *raftNode) receiveEntriesLocked(in *raftv1.AppendEntriesRequest, replace int) error {
