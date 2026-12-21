@@ -211,23 +211,21 @@ func (r *raftNode) knownVotersLocked(config *raftv1.Configuration) bool {
 }
 
 // addLearner attaches a durable transport without changing membership. The
-// caller owns the connection until the raft node is closed. A learner is
-// deliberately absent from all quorum calculations until a configuration
-// record is committed.
+// node takes ownership on success. Voting follows the local Raft log.
 func (r *raftNode) addLearner(id string, client raftv1.RaftServiceClient, closeFn func() error) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !validVoterID(id) || id == r.id || client == nil {
+	return r.addLearnerLocked(id, client, closeFn)
+}
+
+func (r *raftNode) addLearnerLocked(id string, client raftv1.RaftServiceClient, closeFn func() error) error {
+	if r.stopped || !validVoterID(id) || id == r.id || client == nil {
 		return errors.New("invalid learner")
 	}
-	if existing := r.peers[id]; existing != nil {
-		return nil
+	if r.peers[id] != nil {
+		return errors.New("peer already registered")
 	}
-	last, _ := r.wal.LastEntry()
 	r.peers[id] = client
-	if !containsVoter(r.configuration, id) {
-		r.learners[id] = true
-	}
 	if closeFn != nil {
 		r.peerClosers[id] = closeFn
 	}
@@ -236,7 +234,12 @@ func (r *raftNode) addLearner(id string, client raftv1.RaftServiceClient, closeF
 		r.matchIndex = make(map[string]uint64)
 		r.recentAcks = make(map[string]raftAck)
 	}
-	r.nextIndex[id] = last + 1
+	// A fresh learner has no prefix. Avoid one failed probe per existing entry.
+	r.nextIndex[id] = 1
+	if containsVoter(r.configuration, id) {
+		last, _ := r.wal.LastEntry()
+		r.nextIndex[id] = last + 1
+	}
 	r.matchIndex[id] = 0
 	r.replicateSoonLocked()
 	return nil
@@ -303,10 +306,16 @@ func (r *raftNode) closeDynamicPeers() error {
 	return err
 }
 
-func (r *raftNode) isVoter() bool {
+// Capture admission and the replay boundary together. During joint consensus
+// only the old voters may serve clients, even if final is already appended.
+func (r *raftNode) recoveryBoundary() (index, offset uint64, admitted bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return containsVoter(r.configuration, r.id)
+	voters := r.committedConfig.Voters
+	if len(r.committedConfig.OldVoters) != 0 {
+		voters = r.committedConfig.OldVoters
+	}
+	return r.hard.CommitIndex, r.commitOffset, slices.Contains(voters, r.id)
 }
 
 // proposeJoint durably appends the transition on the current leader. The
@@ -315,6 +324,10 @@ func (r *raftNode) isVoter() bool {
 func (r *raftNode) proposeJoint(ctx context.Context, voters []string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.proposeJointLocked(ctx, voters)
+}
+
+func (r *raftNode) proposeJointLocked(ctx context.Context, voters []string) error {
 	if err := r.availableLocked(ctx); err != nil {
 		return err
 	}

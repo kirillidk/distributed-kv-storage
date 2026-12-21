@@ -4,10 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	replv1 "github.com/kirillidk/distributed-kv-storage/api/gen/go/repl/v1"
@@ -19,190 +17,195 @@ import (
 
 const joinPoll = 75 * time.Millisecond
 
+// The operation and its response are guarded by raftNode.mu. RPCs run unlocked.
 type joinOperation struct {
-	mu       sync.Mutex
 	request  *replv1.JoinShardRequest
-	response replv1.JoinShardResponse
-	client   replv1.ReplAdminServiceClient
-	ctx      context.Context
+	response *replv1.JoinShardResponse
+	term     uint64
 }
 
-func (r *raftNode) joinStatus(operation string) (*replv1.JoinShardResponse, bool) {
+// A restarted leader has the actual membership in its WAL, but no cached
+// operation. Report the current phase and check D itself before claiming success.
+func (r *raftNode) joinStatus(ctx context.Context, operation, node string, retry *replv1.JoinShardRequest) (*replv1.JoinShardResponse, error) {
 	r.mu.Lock()
-	op := r.join
+	if op := r.join; op != nil {
+		defer r.mu.Unlock()
+		if op.request.OperationId != operation || op.request.NodeId != node {
+			return nil, nil
+		}
+		if retry != nil && !proto.Equal(retry, op.request) {
+			return nil, errors.New("join operation has different parameters")
+		}
+		return proto.Clone(op.response).(*replv1.JoinShardResponse), nil
+	}
+	if containsVoter(r.initialConfig, node) || !containsVoter(r.configuration, node) {
+		r.mu.Unlock()
+		return nil, nil
+	}
+	address := r.peerAddresses[node]
+	if retry != nil && (address != retry.ReplAddress || !sameVoters(r.configuration.Voters, append(slices.Clone(retry.SourceVoters), node))) {
+		r.mu.Unlock()
+		return nil, errors.New("join target does not match recorded membership")
+	}
+	result := &replv1.JoinShardResponse{OperationId: operation, LeaderId: r.leaderID,
+		Phase: replv1.JoinPhase_JOIN_PHASE_JOINT, Target: &replv1.JoinReplicaStatus{NodeId: node, RaftIndex: r.matchIndex[node]}}
+	final := r.finalMemberLocked(node)
+	if containsVoter(r.committedConfig, node) {
+		result.Phase = replv1.JoinPhase_JOIN_PHASE_FINAL
+	}
 	r.mu.Unlock()
-	if op == nil {
-		return nil, false
+	if !final {
+		return result, nil
 	}
-	op.mu.Lock()
-	defer op.mu.Unlock()
-	if operation != "" && op.response.OperationId != operation {
-		return nil, false
+	result.Reason = "waiting for target readiness"
+	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithDisableRetry())
+	if err != nil {
+		return nil, err
 	}
-	return proto.Clone(&op.response).(*replv1.JoinShardResponse), true
+	defer conn.Close()
+	target, err := r.readJoinReplica(ctx, replv1.NewReplAdminServiceClient(conn), node)
+	if err != nil {
+		result.Reason = err.Error()
+		return result, nil
+	}
+	target.RaftIndex = result.Target.RaftIndex
+	result.Target = target
+	if target.Ready {
+		result.Phase, result.Reason = replv1.JoinPhase_JOIN_PHASE_COMPLETED, "final configuration committed"
+	}
+	return result, nil
+}
+
+func (r *raftNode) finalMemberLocked(id string) bool {
+	return len(r.committedConfig.OldVoters) == 0 && containsVoter(r.committedConfig, id)
 }
 
 func (r *raftNode) beginJoin(ctx context.Context, request *replv1.JoinShardRequest) (*replv1.JoinShardResponse, error) {
-	if request == nil || request.OperationId == "" || request.NodeId == "" || request.ReplAddress == "" {
-		return nil, errors.New("join requires operation_id, node_id and repl_address")
+	if response, err := r.joinStatus(ctx, request.OperationId, request.NodeId, request); response != nil || err != nil {
+		return response, err
 	}
-	if _, _, err := net.SplitHostPort(request.ReplAddress); err != nil {
-		return nil, fmt.Errorf("invalid learner repl address: %w", err)
-	}
-	r.mu.Lock()
-	if r.committedConfig != nil && containsVoter(r.committedConfig, request.NodeId) {
-		r.mu.Unlock()
-		return &replv1.JoinShardResponse{OperationId: request.OperationId, Phase: replv1.JoinPhase_JOIN_PHASE_COMPLETED, LeaderId: r.id}, nil
-	}
-	if len(r.configuration.OldVoters) == 0 && containsVoter(r.configuration, request.NodeId) {
-		r.mu.Unlock()
-		return &replv1.JoinShardResponse{OperationId: request.OperationId, Phase: replv1.JoinPhase_JOIN_PHASE_COMPLETED, LeaderId: r.id}, nil
-	}
-	if r.join != nil {
-		op := r.join
-		r.mu.Unlock()
-		op.mu.Lock()
-		defer op.mu.Unlock()
-		if op.request.OperationId == request.OperationId {
-			return proto.Clone(&op.response).(*replv1.JoinShardResponse), nil
-		}
-		return nil, errors.New("another shard join is already in progress")
-	}
-	if !slices.Equal(sortedVoters(request.SourceVoters), sortedVoters(r.configuration.Voters)) || len(r.configuration.OldVoters) != 0 {
-		r.mu.Unlock()
-		return nil, errors.New("join source membership does not match the current stable configuration")
-	}
-	if r.role != leader || !r.quorumLocked(time.Now()) {
-		r.mu.Unlock()
-		return nil, errors.New("join requires a leader with a live quorum")
-	}
-	r.mu.Unlock()
-
 	conn, err := grpc.NewClient(request.ReplAddress, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithDisableRetry())
 	if err != nil {
 		return nil, err
 	}
 	client := replv1.NewReplAdminServiceClient(conn)
-	r.setPeerAddress(request.NodeId, request.ReplAddress)
-	if err := r.addLearner(request.NodeId, raftv1.NewRaftServiceClient(conn), conn.Close); err != nil {
+	// Check the endpoint before giving it a copy of the WAL.
+	target, err := r.readJoinReplica(ctx, client, request.NodeId)
+	if err != nil || target.Ready {
+		_ = conn.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, errors.New("join target already serves clients")
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.join != nil {
+		_ = conn.Close()
+		if proto.Equal(r.join.request, request) {
+			return proto.Clone(r.join.response).(*replv1.JoinShardResponse), nil
+		}
+		return nil, errors.New("another shard join is already in progress")
+	}
+	if !sameVoters(request.SourceVoters, r.configuration.Voters) || len(r.configuration.OldVoters) != 0 || r.configIndex != r.committedConfigIndex {
+		_ = conn.Close()
+		return nil, errors.New("join source membership does not match the current stable configuration")
+	}
+	for i, id := range request.SourceNodeIds {
+		if r.peerAddresses[id] != request.SourceReplAddresses[i] {
+			_ = conn.Close()
+			return nil, fmt.Errorf("source address does not match peer %q", id)
+		}
+	}
+	if r.role != leader || !r.quorumLocked(time.Now()) {
+		_ = conn.Close()
+		return nil, errors.New("join requires a leader with a live quorum")
+	}
+	if err := r.addLearnerLocked(request.NodeId, raftv1.NewRaftServiceClient(conn), conn.Close); err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
+	r.peerAddresses[request.NodeId] = request.ReplAddress
 	op := &joinOperation{
-		request: proto.Clone(request).(*replv1.JoinShardRequest), client: client, ctx: ctx,
-		response: replv1.JoinShardResponse{OperationId: request.OperationId, Phase: replv1.JoinPhase_JOIN_PHASE_LEARNER, LeaderId: r.id,
-			Target: &replv1.JoinReplicaStatus{NodeId: request.NodeId}},
-	}
-	r.mu.Lock()
-	if r.join != nil {
-		r.mu.Unlock()
-		_ = conn.Close()
-		return nil, errors.New("another shard join is already in progress")
+		request: proto.Clone(request).(*replv1.JoinShardRequest), term: r.hard.Term,
+		response: &replv1.JoinShardResponse{OperationId: request.OperationId, Phase: replv1.JoinPhase_JOIN_PHASE_LEARNER, LeaderId: r.id,
+			CatchupIndex: r.hard.CommitIndex, CatchupOffset: r.commitOffset, Target: target},
 	}
 	r.join = op
-	r.mu.Unlock()
-	go r.runJoin(op)
-	return proto.Clone(&op.response).(*replv1.JoinShardResponse), nil
+	r.workers.Go(func() { r.runJoin(ctx, op, client) })
+	return proto.Clone(op.response).(*replv1.JoinShardResponse), nil
 }
 
-func (r *raftNode) updateJoin(phase replv1.JoinPhase, reason string, target *replv1.JoinReplicaStatus) {
-	r.mu.Lock()
-	op := r.join
-	leaderID := r.leaderID
-	r.mu.Unlock()
-	if op == nil {
-		return
-	}
-	op.mu.Lock()
-	defer op.mu.Unlock()
-	op.response.Phase = phase
-	op.response.Reason = reason
-	if target != nil {
-		op.response.Target = proto.Clone(target).(*replv1.JoinReplicaStatus)
-	}
-	if leaderID != "" {
-		op.response.LeaderId = leaderID
-	}
-}
-
-func (r *raftNode) runJoin(op *joinOperation) {
-	request := op.request
-	fail := func(err error) {
-		r.updateJoin(replv1.JoinPhase_JOIN_PHASE_FAILED, err.Error(), nil)
-	}
-	boundaryIndex, boundaryOffset := r.committed()
-	r.updateJoin(replv1.JoinPhase_JOIN_PHASE_CATCHING_UP, "waiting for durable learner catch-up", nil)
+func (r *raftNode) runJoin(ctx context.Context, op *joinOperation, client replv1.ReplAdminServiceClient) {
+	node, response := op.request.NodeId, op.response
+	ticker := time.NewTicker(joinPoll)
+	defer ticker.Stop()
 	for {
-		if op.ctx.Err() != nil {
-			fail(op.ctx.Err())
-			return
-		}
+		target, err := r.readJoinReplica(ctx, client, node)
 		r.mu.Lock()
-		valid := r.role == leader && r.hard.Term != 0 && r.peers[request.NodeId] != nil
-		match := r.matchIndex[request.NodeId]
-		r.replicateSoonLocked()
-		r.mu.Unlock()
-		if !valid {
-			fail(errors.New("leader or learner transport changed during catch-up"))
+		if ctx.Err() != nil || r.stopped || r.role != leader || r.hard.Term != op.term {
+			response.Phase, response.Reason = replv1.JoinPhase_JOIN_PHASE_FAILED, "shard leadership changed, retry on current leader"
+			response.LeaderId = r.leaderID
+			r.mu.Unlock()
 			return
 		}
-		status, err := readJoinReplica(op.ctx, op.client, request.ClusterId, request.ShardId)
 		if err == nil {
-			target := status.GetReplicas()
-			if len(target) == 1 {
-				t := target[0]
-				r.updateJoin(replv1.JoinPhase_JOIN_PHASE_CATCHING_UP, "waiting for committed offset", &replv1.JoinReplicaStatus{
-					NodeId: request.NodeId, Ready: t.Ready, AppliedOffset: t.AppliedOffset, CommitOffset: t.CommitOffset, RaftIndex: match,
-				})
-				if match >= boundaryIndex && t.AppliedOffset >= boundaryOffset {
-					break
-				}
+			target.RaftIndex = r.matchIndex[node]
+			response.Target = target
+		}
+		propose := false
+		switch {
+		case r.finalMemberLocked(node):
+			response.Phase, response.Reason = replv1.JoinPhase_JOIN_PHASE_FINAL, "waiting for target readiness"
+			if err == nil && target.Ready && target.AppliedOffset >= response.CatchupOffset {
+				response.Phase, response.Reason = replv1.JoinPhase_JOIN_PHASE_COMPLETED, "final configuration committed"
+				r.mu.Unlock()
+				return
 			}
+		case containsVoter(r.committedConfig, node):
+			response.Phase, response.Reason = replv1.JoinPhase_JOIN_PHASE_FINAL, "joint configuration committed, waiting for final"
+		case containsVoter(r.configuration, node):
+			response.Phase, response.Reason = replv1.JoinPhase_JOIN_PHASE_JOINT, "joint configuration appended"
+		default:
+			response.Phase, response.Reason = replv1.JoinPhase_JOIN_PHASE_CATCHING_UP, "waiting for durable learner catch-up"
+			ack := r.recentAcks[node]
+			propose = err == nil && ack.membershipVersion == membershipVersion && time.Since(ack.at) < r.timing.electionMin &&
+				ack.commitIndex >= response.CatchupIndex && target.AppliedOffset >= response.CatchupOffset
 		}
-		select {
-		case <-op.ctx.Done():
-			fail(op.ctx.Err())
-			return
-		case <-time.After(joinPoll):
+		if err != nil {
+			response.Reason = err.Error()
 		}
-	}
-	r.mu.Lock()
-	voters := append(slices.Clone(r.configuration.Voters), request.NodeId)
-	r.mu.Unlock()
-	if err := r.proposeJoint(op.ctx, voters); err != nil {
-		fail(err)
-		return
-	}
-	r.updateJoin(replv1.JoinPhase_JOIN_PHASE_JOINT, "joint configuration appended", nil)
-	for {
-		if op.ctx.Err() != nil {
-			fail(op.ctx.Err())
-			return
+		if propose {
+			voters := append(slices.Clone(op.request.SourceVoters), node)
+			if err := r.proposeJointLocked(ctx, voters); err != nil {
+				response.Phase, response.Reason = replv1.JoinPhase_JOIN_PHASE_FAILED, err.Error()
+				r.mu.Unlock()
+				return
+			}
+			response.Phase, response.Reason = replv1.JoinPhase_JOIN_PHASE_JOINT, "joint configuration appended"
 		}
-		r.mu.Lock()
-		jointCommitted := r.configIndex != 0 && r.configIndex <= r.hard.CommitIndex && len(r.configuration.OldVoters) != 0
-		final := r.committedConfig != nil && containsVoter(r.committedConfig, request.NodeId) && len(r.committedConfig.OldVoters) == 0
 		r.mu.Unlock()
-		if final {
-			r.updateJoin(replv1.JoinPhase_JOIN_PHASE_COMPLETED, "final configuration committed", nil)
-			return
-		}
-		if jointCommitted {
-			r.updateJoin(replv1.JoinPhase_JOIN_PHASE_FINAL, "joint configuration committed, waiting for final", nil)
-		}
 		select {
-		case <-op.ctx.Done():
-			fail(op.ctx.Err())
+		case <-ctx.Done():
 			return
-		case <-time.After(joinPoll):
+		case <-ticker.C:
 		}
 	}
 }
 
-func readJoinReplica(ctx context.Context, client replv1.ReplAdminServiceClient, cluster, shard string) (*replv1.GetManifestStatusResponse, error) {
+func (r *raftNode) readJoinReplica(ctx context.Context, client replv1.ReplAdminServiceClient, node string) (*replv1.JoinReplicaStatus, error) {
 	rpc, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
-	return client.GetManifestStatus(rpc, &replv1.GetManifestStatusRequest{ClusterId: cluster, ShardId: shard})
+	status, err := client.GetManifestStatus(rpc, &replv1.GetManifestStatusRequest{ClusterId: r.clusterID, ShardId: r.shardID})
+	if err != nil {
+		return nil, err
+	}
+	if status.NodeId != node || len(status.Replicas) != 1 || status.Replicas[0].ShardId != r.shardID {
+		return nil, fmt.Errorf("expected join target %q for shard %q, got node %q", node, r.shardID, status.NodeId)
+	}
+	t := status.Replicas[0]
+	return &replv1.JoinReplicaStatus{NodeId: node, Ready: t.Ready, AppliedOffset: t.AppliedOffset, CommitOffset: t.CommitOffset, Error: t.Error}, nil
 }
 
 func joinCommandCompatible(request *replv1.JoinShardRequest) bool {

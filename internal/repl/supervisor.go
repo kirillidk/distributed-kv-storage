@@ -127,15 +127,16 @@ func runNodeOptions(ctx context.Context, topology *manifest.Manifest, nodeID str
 		replica := &replicaRuntime{
 			placement:     placement,
 			replAddr:      node.Repl.ConnectAddr,
-			learner:       learner,
 			initialVoters: slices.Clone(initialVoters),
 			logger:        logger.With("shard_id", id),
 			engineLogger:  slog.New(engineHandler).With("node_id", nodeID, "shard_id", id),
 			control:       engineControl{want: engineSettings{Engine: placement.Engine}, wake: make(chan struct{}, 1)},
 		}
+		if state != nil || learner {
+			replica.guardPath = filepath.Join(placement.DataDir, "wal.engine.lock")
+		}
 		if state != nil {
 			replica.manifestState = state
-			replica.guardPath = filepath.Join(placement.DataDir, "wal.engine.lock")
 			replica.control.want = state.data.Engines[id]
 		}
 		if err := replica.open(peerConns); err != nil {

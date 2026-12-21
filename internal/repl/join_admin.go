@@ -52,16 +52,15 @@ func (s *replAdminServer) GetJoinStatus(ctx context.Context, in *replv1.GetJoinS
 	if err != nil {
 		return nil, err
 	}
-	if response, ok := replica.raft.joinStatus(in.OperationId); ok {
-		return response, nil
+	if in.NodeId == "" || in.OperationId == "" {
+		return nil, status.Error(codes.InvalidArgument, "node_id and operation_id are required")
 	}
-	replica.raft.mu.Lock()
-	completed := containsVoter(replica.raft.committedConfig, in.NodeId)
-	leaderID := replica.raft.leaderID
-	replica.raft.mu.Unlock()
-	if completed {
-		return &replv1.JoinShardResponse{OperationId: in.OperationId, Phase: replv1.JoinPhase_JOIN_PHASE_COMPLETED, LeaderId: leaderID,
-			Target: &replv1.JoinReplicaStatus{NodeId: in.NodeId, Ready: true}}, nil
+	response, err := replica.raft.joinStatus(ctx, in.OperationId, in.NodeId, nil)
+	if err != nil {
+		return nil, status.Error(codes.Unavailable, err.Error())
+	}
+	if response != nil {
+		return response, nil
 	}
 	return nil, status.Error(codes.NotFound, "join operation is not known")
 }

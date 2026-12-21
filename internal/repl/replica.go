@@ -33,7 +33,6 @@ type replicaRuntime struct {
 	manifestState        *manifestState
 	guardPath            string
 	setRaftHealth        func(bool)
-	learner              bool
 	initialVoters        []string
 }
 
@@ -112,14 +111,14 @@ func (r *replicaRuntime) registerHealth(healthServer *health.Server, onlyReplica
 			state = healthpb.HealthCheckResponse_SERVING
 		}
 		healthServer.SetServingStatus(service+"/"+r.placement.Shard.ShardID, state)
-		if onlyReplica || r.learner {
+		if onlyReplica {
 			healthServer.SetServingStatus(service, state)
 		}
 	}
 	var mu sync.Mutex
 	var engineReady, leaderReady bool
 	update := func() {
-		setHealth(replv1.ReplService_ServiceDesc.ServiceName, engineReady && (leaderReady || r.learner))
+		setHealth(replv1.ReplService_ServiceDesc.ServiceName, engineReady && leaderReady)
 	}
 	update()
 	r.raft.onLeaderChange = func(ready bool) {

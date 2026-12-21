@@ -10,11 +10,15 @@ import (
 	"testing"
 	"time"
 
+	enginev1 "github.com/kirillidk/distributed-kv-storage/api/gen/go/engine/v1"
+	kvv1 "github.com/kirillidk/distributed-kv-storage/api/gen/go/kv/v1"
 	replv1 "github.com/kirillidk/distributed-kv-storage/api/gen/go/repl/v1"
 	"github.com/kirillidk/distributed-kv-storage/internal/manifest"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 )
 
 func TestJoinShardWithRealReplProcesses(t *testing.T) {
@@ -66,8 +70,7 @@ shards:
 	}
 	processes := []*rolloutProcess{start(baseArgs("a")...), start(baseArgs("b")...), start(baseArgs("c")...)}
 	proxyAddr := addresses[6]
-	proxy := startRolloutProcess(t, proxyBin, "--manifest", manifestPath, "--listen", proxyAddr)
-	_ = proxy
+	startRolloutProcess(t, proxyBin, "--manifest", manifestPath, "--listen", proxyAddr)
 	ctx, cancel := context.WithTimeout(t.Context(), 75*time.Second)
 	defer cancel()
 	clients := make(map[string]replv1.ReplAdminServiceClient)
@@ -78,18 +81,27 @@ shards:
 		clients[node.ID] = replv1.NewReplAdminServiceClient(conn)
 	}
 	wait := func(check func() bool) { require.Eventually(t, check, 20*time.Second, 50*time.Millisecond) }
-	wait(func() bool {
-		for id := range clients {
-			status, err := clients[id].GetManifestStatus(ctx, &replv1.GetManifestStatusRequest{ClusterId: m.ClusterID, ShardId: "main"})
-			if err != nil || len(status.GetReplicas()) != 1 || !status.Replicas[0].Ready {
-				return false
+	var leaderClient replv1.ReplAdminServiceClient
+	waitForCluster := func() {
+		wait(func() bool {
+			leaderClient = nil
+			for id := range clients {
+				status, err := clients[id].GetManifestStatus(ctx, &replv1.GetManifestStatusRequest{ClusterId: m.ClusterID, ShardId: "main"})
+				if err != nil || len(status.GetReplicas()) != 1 || !status.Replicas[0].Ready {
+					return false
+				}
+				if status.Replicas[0].LeaderId == id && status.Replicas[0].HasQuorum {
+					leaderClient = clients[id]
+				}
 			}
-		}
-		return true
-	})
+			return leaderClient != nil
+		})
+	}
+	waitForCluster()
 	set := func(key, value string) {
 		cmd := exec.CommandContext(ctx, kvctlBin, "--address", proxyAddr, "set", key, value, "0")
-		require.NoError(t, cmd.Run())
+		output, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", output)
 	}
 	set("before-a", "one")
 	set("before-b", "two")
@@ -107,39 +119,53 @@ shards:
 		dArgs = append(dArgs, "--source-peer="+id+"="+node.Repl.ConnectAddr)
 	}
 	d := startRolloutProcess(t, replBin, dArgs...)
-	_ = d
 	dConn, err := grpc.NewClient(dRepl, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	require.NoError(t, err)
 	t.Cleanup(func() { dConn.Close() })
 	dAdmin := replv1.NewReplAdminServiceClient(dConn)
-	wait(func() bool {
-		status, err := dAdmin.GetManifestStatus(ctx, &replv1.GetManifestStatusRequest{ClusterId: m.ClusterID, ShardId: "main"})
-		return err == nil && len(status.GetReplicas()) == 1
-	})
-	var leader replv1.ReplAdminServiceClient
-	var leaderID string
-	for id, client := range clients {
-		status, err := client.GetManifestStatus(ctx, &replv1.GetManifestStatusRequest{ClusterId: m.ClusterID, ShardId: "main"})
-		if err == nil && len(status.GetReplicas()) == 1 && status.Replicas[0].LeaderId == id {
-			leader, leaderID = client, id
-		}
+	dEngineConn, err := grpc.NewClient(dEngine, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	t.Cleanup(func() { dEngineConn.Close() })
+	engine := enginev1.NewEngineServiceClient(dEngineConn)
+	kv := kvv1.NewKVServiceClient(dEngineConn)
+	readD := func(key, value string) bool {
+		got, err := kv.Get(ctx, &kvv1.GetRequest{Key: []byte(key)})
+		return err == nil && string(got.Value) == value
 	}
-	require.NotNil(t, leader)
+	localD := func() *replv1.ManifestReplicaStatus {
+		s, err := dAdmin.GetManifestStatus(ctx, &replv1.GetManifestStatusRequest{ClusterId: m.ClusterID, ShardId: "main"})
+		if err != nil || len(s.GetReplicas()) != 1 {
+			return nil
+		}
+		return s.Replicas[0]
+	}
+	wait(func() bool {
+		_, err := engine.GetOffset(ctx, &enginev1.GetOffsetRequest{})
+		return err == nil && localD().GetPid() > 0
+	})
+	before := localD()
+	require.Positive(t, before.GetPid())
+	require.False(t, before.GetReady())
+	_, err = kv.Get(ctx, &kvv1.GetRequest{Key: []byte("before-a")})
+	require.Equal(t, codes.Unavailable, status.Code(err))
 	req := &replv1.JoinShardRequest{ClusterId: m.ClusterID, ShardId: "main", OperationId: "join-d-1", Revision: m.Revision(),
 		SourceVoters: source, NodeId: "d", ReplAddress: dRepl, EngineAddress: dEngine, DataDir: dirD,
 		EngineCommand: []string{engineBin}, SourceNodeIds: source, SourceReplAddresses: []string{addresses[0], addresses[1], addresses[2]}}
 	signed, err := signedManifestContext(ctx, ManifestTokenEnvValue(), replv1.ReplAdminService_JoinShard_FullMethodName, req)
 	require.NoError(t, err)
-	response, err := leader.JoinShard(signed, req)
-	require.NoError(t, err, "leader %s", leaderID)
-	require.GreaterOrEqual(t, int(response.Phase), int(replv1.JoinPhase_JOIN_PHASE_LEARNER))
+	response, err := leaderClient.JoinShard(signed, req)
+	require.NoError(t, err)
+	require.Equal(t, replv1.JoinPhase_JOIN_PHASE_LEARNER, response.Phase)
+	require.Positive(t, response.CatchupIndex)
+	require.Positive(t, response.CatchupOffset)
+	set("during-d", "in-flight")
 	statusRequest := &replv1.GetJoinStatusRequest{ClusterId: m.ClusterID, ShardId: "main", OperationId: req.OperationId, NodeId: "d"}
-	joined := false
+	var joined *replv1.JoinShardResponse
 	wait(func() bool {
 		signed, _ := signedManifestContext(ctx, ManifestTokenEnvValue(), replv1.ReplAdminService_GetJoinStatus_FullMethodName, statusRequest)
-		response, err := leader.GetJoinStatus(signed, statusRequest)
+		response, err := leaderClient.GetJoinStatus(signed, statusRequest)
 		if err == nil && response.Phase == replv1.JoinPhase_JOIN_PHASE_COMPLETED {
-			joined = true
+			joined = response
 			return true
 		}
 		if err == nil && response.GetReason() != "" {
@@ -147,28 +173,48 @@ shards:
 		}
 		return false
 	})
-	require.True(t, joined)
+	require.True(t, joined.Target.GetReady())
+	require.Equal(t, "d", joined.Target.NodeId)
+	require.GreaterOrEqual(t, joined.Target.AppliedOffset, response.CatchupOffset)
+	require.GreaterOrEqual(t, joined.Target.RaftIndex, response.CatchupIndex)
+	require.True(t, readD("before-a", "one"))
+	require.True(t, readD("before-b", "two"))
 	signed, err = signedManifestContext(ctx, ManifestTokenEnvValue(), replv1.ReplAdminService_JoinShard_FullMethodName, req)
 	require.NoError(t, err)
-	repeated, err := leader.JoinShard(signed, req)
+	repeated, err := leaderClient.JoinShard(signed, req)
 	require.NoError(t, err)
 	require.Equal(t, replv1.JoinPhase_JOIN_PHASE_COMPLETED, repeated.Phase)
 	set("after-d", "three")
+	allValuesOnD := func() bool {
+		return readD("before-a", "one") && readD("before-b", "two") && readD("during-d", "in-flight") && readD("after-d", "three")
+	}
+	wait(allValuesOnD)
 	for _, p := range processes {
 		p.killAndWait(t)
 	}
 	d.killAndWait(t)
-	processes = []*rolloutProcess{start(baseArgs("a")...), start(baseArgs("b")...), start(baseArgs("c")...)}
-	d = startRolloutProcess(t, replBin, dArgs...)
+	// This single-shard proxy knows A-C only. Elect a leader there first.
+	for _, id := range source {
+		start(baseArgs(id)...)
+	}
+	waitForCluster()
+	startRolloutProcess(t, replBin, dArgs...)
 	wait(func() bool {
-		for _, key := range []string{"before-a", "before-b", "after-d"} {
-			cmd := exec.CommandContext(ctx, kvctlBin, "--address", proxyAddr, "get", key)
-			if output, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(output), "value:") {
-				return false
-			}
-		}
-		return true
+		after := localD()
+		return after.GetReady() && after.GetPid() > 0 && after.Pid != before.Pid && allValuesOnD()
 	})
+	signed, err = signedManifestContext(ctx, ManifestTokenEnvValue(), replv1.ReplAdminService_JoinShard_FullMethodName, req)
+	require.NoError(t, err)
+	repeated, err = leaderClient.JoinShard(signed, req)
+	require.NoError(t, err)
+	require.Equal(t, replv1.JoinPhase_JOIN_PHASE_COMPLETED, repeated.Phase)
+	require.True(t, repeated.Target.GetReady())
+	set("restarted", "four")
+	wait(func() bool { return readD("restarted", "four") })
+	cmd := exec.CommandContext(ctx, kvctlBin, "--address", proxyAddr, "get", "during-d")
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	require.Contains(t, string(output), `value: "in-flight"`)
 }
 
 func ManifestTokenEnvValue() string { return "join-process-token" }

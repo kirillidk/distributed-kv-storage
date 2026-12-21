@@ -141,7 +141,7 @@ func (s *proposalServer) recover(ctx context.Context) error {
 		return err
 	}
 	if s.raft != nil {
-		committed, offset := s.raft.committed()
+		committed, offset, admitted := s.raft.recoveryBoundary()
 		if state.Offset > offset {
 			return fmt.Errorf("engine offset %d exceeds committed offset %d", state.Offset, offset)
 		}
@@ -154,6 +154,10 @@ func (s *proposalServer) recover(ctx context.Context) error {
 		s.observed.Store(state.Offset)
 		if _, err := s.applyThrough(ctx, committed); err != nil {
 			return err
+		}
+		// A learner applies the WAL while its client API stays closed.
+		if !admitted {
+			return nil
 		}
 		if s.appliedOffset < s.minimumOffset.Load() {
 			return fmt.Errorf("applied offset %d is below the rollout boundary %d", s.appliedOffset, s.minimumOffset.Load())

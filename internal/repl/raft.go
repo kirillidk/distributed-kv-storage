@@ -14,6 +14,7 @@ import (
 	raftv1 "github.com/kirillidk/distributed-kv-storage/internal/repl/gen/go/repl/raft/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 type raftRole string
@@ -59,8 +60,6 @@ type raftNode struct {
 	peers                map[string]raftv1.RaftServiceClient
 	peerClosers          map[string]func() error
 	peerAddresses        map[string]string
-	learners             map[string]bool
-	learner              bool
 	join                 *joinOperation
 	wal                  *WAL
 	statePath            string
@@ -151,7 +150,7 @@ func newRaftNodeWithVoters(id string, peers map[string]raftv1.RaftServiceClient,
 	}
 	r := &raftNode{
 		id: id, peers: peerCopy, wal: wal, statePath: statePath, hard: hard, initialConfig: initial,
-		peerClosers: make(map[string]func() error), peerAddresses: make(map[string]string), learners: make(map[string]bool),
+		peerClosers: make(map[string]func() error), peerAddresses: make(map[string]string),
 		role: follower, timing: timing, wake: make(chan struct{}, 1),
 		heartbeatBusy: make(map[string]bool), logger: logger,
 		commitOffset: commitOffset, changed: make(chan struct{}), commitReady: make(chan struct{}, 1),
@@ -289,11 +288,13 @@ func (r *raftNode) AppendEntries(ctx context.Context, in *raftv1.AppendEntriesRe
 	if !matches {
 		return response, nil
 	}
+	previous := r.configuration
 	if err := r.receiveEntriesLocked(in, replace); err != nil {
 		return nil, err
 	}
-	configuration := r.configuration
-	go r.applyConfigurationTransport(configuration)
+	if configuration := r.configuration; !proto.Equal(previous, configuration) {
+		r.workers.Go(func() { r.applyConfigurationTransport(configuration) })
+	}
 	response.Success = true
 	return response, nil
 }
