@@ -57,10 +57,11 @@ const finalDashboard = (() => {
       el(prefix+"-limit").textContent = mib(m?.memory_limit); el(prefix+"-rss").textContent = bytes(m?.rss);
       el(prefix+"-saved").textContent = comparable && Number(m.logical) > 0 ? (100*(1-Number(m.stored)/Number(m.logical))).toLocaleString("ru-RU",{maximumFractionDigits:1})+"%" : "—";
     });
+    el("table-load-title").textContent = "Запись · "+shard.id;
     const latest = shard.history?.at(-1);
     for (const [id,key] of [["table-ok","ok"],["table-errors","failed"],["table-timeouts","timeouts"],["table-skips","skipped"]]) el(id).textContent = number(loadSample(latest,key));
     el("table-p95").textContent = latest?.ok ? Number(latest.p95).toLocaleString("ru-RU",{maximumFractionDigits:1})+" мс" : "—";
-    el("table-load-label").textContent = state.rate ? state.rate+" попыток/с всего" : "Пауза";
+    el("table-load-label").textContent = state.rate ? state.rate+" попыток/с на кластер" : state.active_load ? "Завершаем записи" : "Пауза";
     el("table-load").textContent = state.rate ? "Остановить" : "Запустить"; el("table-load").disabled = locked;
     drawLoadChart(el("table-chart"),shard.history || []);
   }
@@ -69,11 +70,12 @@ const finalDashboard = (() => {
     const r=get(shard,node), m=r?.metrics;
     return [
       ["Роль",role(r)],["Готовность движка",readiness(r)],["Профиль процесса",r?.profile || "—"],["Ожидаемый профиль",r?.expected_profile || "—"],
-      ["Ревизия движка",short(r?.engine_revision)],["Версия сборки",m?.version || "—"],["PID сейчас",r?.pid === "0" ? "—" : r?.pid || "—"],
+      ["PID сейчас",r?.pid === "0" ? "—" : r?.pid || "—"],
       ["PID при обновлении",change("changes",shard,node) ? change("changes",shard,node).before+" → "+change("changes",shard,node).after : "—"],
       ["PID при перезапуске",change("restarts",shard,node) ? change("restarts",shard,node).before+" → "+change("restarts",shard,node).after : "—"],
       ["Сжатие",m?.compression || "—"],["Лимит Go",mib(m?.memory_limit)],["RSS процесса",bytes(m?.rss)],
       ["Логический объём значений",bytes(m?.logical)],["Объём хранения значений",bytes(m?.stored)],
+      ["Ревизия движка",short(r?.engine_revision)],["Версия сборки",m?.version || "—"],
       ["Применено",bytes(r?.applied_offset)],["Подтверждено Raft",bytes(r?.commit_offset)],["Граница восстановления",bytes(r?.recovery_offset)],
       ["Отставание от commit",r ? bytes((BigInt(r.commit_offset) > BigInt(r.applied_offset) ? BigInt(r.commit_offset)-BigInt(r.applied_offset) : 0n).toString()) : "—"],["Терм Raft",r?.term || "—"],["Последняя ошибка",r?.error || "—"]
     ];

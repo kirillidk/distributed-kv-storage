@@ -294,6 +294,10 @@ function loadSample(sample,key) {
   return key === "failed" ? (sample?.failed || 0) - (sample?.timeouts || 0) : sample?.[key] || 0;
 }
 
+function loadSummary(sample) {
+  return loadSample(sample,"ok")+" подтв./с · "+loadSample(sample,"failed")+" ошибок/с · "+loadSample(sample,"timeouts")+" таймаутов/с";
+}
+
 function drawLoadChart(canvas,samples) {
   const {ctx,width,height} = canvasContext(canvas);
   if (!width || !height) return;
@@ -385,7 +389,7 @@ function display() {
     button.querySelector(".shard-leaders").textContent = leaders.length ? "Лидер · "+leaders.join(", ") : "Выборы лидера";
     button.querySelector("small").textContent = state.shards.length > 4
       ? (available ? (latest?.ok || 0)+" подтверждено/с" : "Нет кворума")+" · "+(latest?.failed || 0)+" ошибок/с"
-      : (available === null ? "Нет статуса Raft" : available ? "Большинство доступно" : "Потерян кворум")+" · "+(latest?.ok || 0)+" подтверждено/с · "+(latest?.failed || 0)+" ошибок/с";
+      : (available === null ? "Нет статуса Raft" : available ? "Большинство доступно" : "Потерян кворум")+" · "+loadSummary(latest);
   });
   if (large) {
     for (const [level,count] of Object.entries(totals)) {

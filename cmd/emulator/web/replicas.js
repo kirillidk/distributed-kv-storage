@@ -154,7 +154,7 @@ const replicaTable = (() => {
     el("detail-title").textContent = "Шард "+s.id;
     const quorum = hasQuorum(s);
     el("detail-summary").textContent = !online ? "Нет соединения" :
-      (quorum === null ? "Нет статуса Raft" : quorum ? "Есть кворум" : "Нет кворума")+" · "+(latest?.ok || 0)+" подтверждено/с · "+(latest?.failed || 0)+" ошибок/с";
+      (quorum === null ? "Нет статуса Raft" : quorum ? "Есть кворум" : "Нет кворума")+" · "+loadSummary(latest);
     s.replicas.forEach((other,i) => {
       const button = el("siblings").children[i];
       if (state.final_demo) {
@@ -168,13 +168,14 @@ const replicaTable = (() => {
     });
     const fields = [
       ["Инстанс",n.name],["Колонка",r.column],
+      ...(state.final_demo ? finalDashboard.details(s.id,instance) : []),
       ["Процесс",n.running ? "Запущен" : "Остановлен"],
-      ["Сеть",state.direct_peers ? "Прямые соединения · изоляция недоступна" : n.isolated ? "Изоляция" : "Подключена"],
-      ...(state.final_demo ? finalDashboard.details(s.id,instance) : [
-        ["Реплика",!n.running ? "Недоступна" : !r.ready ? "Не готова" : r.leader ? "Лидер" : "Готова"],
-        ["Применено",n.running && r.ready ? r.offset.toLocaleString("ru-RU")+" Б" : "—"]
-      ])
+      ["Сеть",state.direct_peers ? "Прямые соединения · изоляция недоступна" : n.isolated ? "Изоляция" : "Подключена"]
     ];
+    if (!state.final_demo) fields.push(
+      ["Реплика",!n.running ? "Недоступна" : !r.ready ? "Не готова" : r.leader ? "Лидер" : "Готова"],
+      ["Применено",n.running && r.ready ? r.offset.toLocaleString("ru-RU")+" Б" : "—"]
+    );
     const affected = hosted.get(instance);
     el("affected").hidden = affected.length === 1;
     el("affected").textContent = "Действия с инстансом затронут все его шарды ("+affected.length+"): "+affected.join(", ");

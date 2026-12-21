@@ -239,6 +239,8 @@ time { white-space: nowrap; color: var(--mute); font: .75rem var(--mono) }
 #replicas.final-demo #matrix td.updated { background:#805c28 }
 #replicas.final-demo #matrix td.updated button { box-shadow:inset 0 0 0 2px #ffc768; background:#3a3026 }
 .final-demo #detail { width:min(490px,100%) }
+.final-demo #detail-info { gap:8px 12px; padding:12px 0 }
+.final-demo #siblings { margin:14px 0 }
 #final-panels[hidden] { display:none }
 #final-panels { display:grid; grid-template-columns:minmax(0,1.1fr) minmax(0,1fr); gap:12px; margin:14px 16px 16px }
 .final-card { background:#1b2330; border:1px solid #3b4a61; border-radius:8px; padding:12px 14px; min-width:0 }
