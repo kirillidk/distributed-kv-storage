@@ -18,13 +18,14 @@ import (
 )
 
 const (
-	demoURL     = "http://127.0.0.1:8090"
-	demoPIDFile = "demo.pid"
+	defaultDemoPort = 8090
+	demoPIDFile     = "demo.pid"
 )
 
 // Hold the project lock until the UI has published its PID so destroy
 // cannot remove its manifest during startup.
 func (s *Store) StartDemo(ctx context.Context, id string, diag io.Writer) (string, error) {
+	var port int
 	err := s.withProject(ctx, id, false, func(p *project) error {
 		if p.state.Lifecycle != "running" {
 			return fmt.Errorf("cluster %q is %s", id, p.state.Lifecycle)
@@ -35,16 +36,41 @@ func (s *Store) StartDemo(ctx context.Context, id string, diag io.Writer) (strin
 		if _, err := p.get(ctx, "/healthz"); err != nil {
 			return fmt.Errorf("cluster %q is unavailable: %w", id, err)
 		}
-		pid, err := p.demoPID(ctx)
-		if err != nil || pid != 0 {
+		pid, savedPort, err := p.demoProcess(ctx)
+		if err != nil {
 			return err
 		}
-		return p.launchDemo(ctx, diag)
+		if pid != 0 {
+			port = savedPort
+			return nil
+		}
+		port, err = demoPort()
+		if err != nil {
+			return err
+		}
+		return p.launchDemo(ctx, port, diag)
 	})
 	if err != nil {
 		return "", err
 	}
-	return demoURL + "/#replicas", nil
+	return demoURL(port) + "/#replicas", nil
+}
+
+func demoURL(port int) string {
+	return fmt.Sprintf("http://127.0.0.1:%d", port)
+}
+
+// Another project may already be using the default dashboard port.
+func demoPort() (int, error) {
+	listener, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", defaultDemoPort))
+	if errors.Is(err, syscall.EADDRINUSE) {
+		listener, err = net.Listen("tcp4", "127.0.0.1:0")
+	}
+	if err != nil {
+		return 0, fmt.Errorf("choose UI port: %w", err)
+	}
+	defer listener.Close()
+	return listener.Addr().(*net.TCPAddr).Port, nil
 }
 
 func (s *Store) StopDemo(ctx context.Context, id string) error {
@@ -53,38 +79,47 @@ func (s *Store) StopDemo(ctx context.Context, id string) error {
 	})
 }
 
-func (p *project) demoPID(ctx context.Context) (int, error) {
+func (p *project) demoProcess(ctx context.Context) (int, int, error) {
 	raw, err := p.root.ReadFile(demoPIDFile)
 	if errors.Is(err, os.ErrNotExist) {
-		return 0, nil
+		return 0, 0, nil
 	}
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	// Older deployments saved only a PID and always used port 8090.
+	pidText, portText, hasPort := strings.Cut(strings.TrimSpace(string(raw)), " ")
+	pid, err := strconv.Atoi(pidText)
 	if err != nil || pid <= 0 {
-		return 0, nil
+		return 0, 0, nil
+	}
+	port := defaultDemoPort
+	if hasPort {
+		port, err = strconv.Atoi(portText)
+		if err != nil || port < 1 || port > 65535 {
+			return 0, 0, nil
+		}
 	}
 	// A stale PID can belong to another process, including another project's UI.
 	command, err := exec.CommandContext(ctx, "ps", "-ww", "-p", strconv.Itoa(pid), "-o", "command=").Output()
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() == 1 && len(exit.Stderr) == 0 {
-			return 0, nil
+			return 0, 0, nil
 		}
-		return 0, fmt.Errorf("check demo process %d: %w", pid, err)
+		return 0, 0, fmt.Errorf("check demo process %d: %w", pid, err)
 	}
 	prefix := filepath.Join(p.docker.Dir, "demo-emulator") + " --attach-manifest " + filepath.Join(p.docker.Dir, currentFile) + " "
 	if !strings.HasPrefix(string(command), prefix) {
-		return 0, nil
+		return 0, 0, nil
 	}
-	return pid, nil
+	return pid, port, nil
 }
 
 func (p *project) stopDemo(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	pid, err := p.demoPID(ctx)
+	pid, _, err := p.demoProcess(ctx)
 	if err != nil {
 		return err
 	}
@@ -98,7 +133,7 @@ func (p *project) stopDemo(ctx context.Context) error {
 				return ctx.Err()
 			case <-time.After(70 * time.Millisecond):
 			}
-			current, err := p.demoPID(ctx)
+			current, _, err := p.demoProcess(ctx)
 			if err != nil {
 				return err
 			}
@@ -113,16 +148,11 @@ func (p *project) stopDemo(ctx context.Context) error {
 	return nil
 }
 
-func (p *project) launchDemo(ctx context.Context, diag io.Writer) error {
+func (p *project) launchDemo(ctx context.Context, port int, diag io.Writer) error {
 	dir := p.docker.Dir
 	path := filepath.Join(dir, currentFile)
 	proxy := p.state.ProxyAddress()
 	stat := strings.TrimPrefix(p.state.StatURL(), "http://")
-	listener, err := net.Listen("tcp4", "127.0.0.1:8090")
-	if err != nil {
-		return fmt.Errorf("UI port 8090: %w", err)
-	}
-	listener.Close()
 	executable := filepath.Join(dir, "demo-emulator")
 	build := exec.CommandContext(ctx, "go", "build", "-o", executable, "./cmd/emulator")
 	build.Stdout, build.Stderr = diag, diag
@@ -135,7 +165,7 @@ func (p *project) launchDemo(ctx context.Context, diag io.Writer) error {
 		return err
 	}
 	defer logFile.Close()
-	cmd := exec.Command(executable, "--attach-manifest", path, "--attach-proxy-address", proxy, "--clusterstat-address", stat)
+	cmd := exec.Command(executable, "--attach-manifest", path, "--attach-proxy-address", proxy, "--clusterstat-address", stat, "--port", strconv.Itoa(port))
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
@@ -156,7 +186,7 @@ func (p *project) launchDemo(ctx context.Context, diag io.Writer) error {
 			return fmt.Errorf("demo UI startup: %w (see %s)", wait.Err(), logPath)
 		case <-time.After(100 * time.Millisecond):
 		}
-		req, err := http.NewRequestWithContext(wait, http.MethodGet, demoURL+"/api/state", nil)
+		req, err := http.NewRequestWithContext(wait, http.MethodGet, demoURL(port)+"/api/state", nil)
 		if err != nil {
 			continue
 		}
@@ -171,7 +201,7 @@ func (p *project) launchDemo(ctx context.Context, diag io.Writer) error {
 		err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&state)
 		resp.Body.Close()
 		if err == nil && state.PID == cmd.Process.Pid && state.ID == p.state.ClusterID {
-			if err := p.write(demoPIDFile, []byte(strconv.Itoa(state.PID)), 0600); err != nil {
+			if err := p.write(demoPIDFile, []byte(fmt.Sprintf("%d %d", state.PID, port)), 0600); err != nil {
 				_ = cmd.Process.Signal(syscall.SIGTERM)
 				return err
 			}

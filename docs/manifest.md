@@ -109,7 +109,9 @@ The examples in `examples/` use generated node IDs as Compose DNS names,
 bind repl to `0.0.0.0`, and keep WAL and component logs under
 `/var/lib/repl` and `/var/log/distributed-kv` in their respective volumes.
 Port bases can repeat across nodes. The engine and metrics port offsets are
-computed per shard. Only the proxy and clusterstat publish host ports.
+computed per shard. Only the proxy and clusterstat publish Docker host ports.
+`kvctl up` also starts a local dashboard and prints its URL unless you use
+`--no-ui`. `kvctl down` stops the dashboard with the cluster.
 
 ```sh
 kvctl manifest validate -f examples/base.yaml

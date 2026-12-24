@@ -18,7 +18,6 @@ demo:
 
 demo-final:
 	go run ./cmd/kvctl up -f examples/base.yaml
-	go run ./cmd/kvctl demo final-7
 
 demo-final-seed:
 	go run ./cmd/emulator --seed-final --manifest examples/base.yaml --proxy-address 127.0.0.1:9000

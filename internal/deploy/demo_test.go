@@ -14,7 +14,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestDestroyStopsOnlyAttachedDemo(t *testing.T) {
+func TestDownAndDestroyStopOnlyAttachedDemo(t *testing.T) {
+	t.Run("down", func(t *testing.T) { testStopDemo(t, false) })
+	t.Run("destroy", func(t *testing.T) { testStopDemo(t, true) })
+}
+
+func testStopDemo(t *testing.T, destroy bool) {
 	t.Setenv("KVCTL_HOME", t.TempDir())
 	store, err := NewStore()
 	require.NoError(t, err)
@@ -43,28 +48,34 @@ func TestDestroyStopsOnlyAttachedDemo(t *testing.T) {
 	})
 
 	require.NoError(t, store.withProject(t.Context(), m.ClusterID, false, func(p *project) error {
-		require.NoError(t, p.write(demoPIDFile, []byte(strconv.Itoa(ui.Process.Pid)), 0600))
-		pid, err := p.demoPID(t.Context())
+		record := strconv.Itoa(ui.Process.Pid)
+		wantPort := defaultDemoPort
+		if !destroy {
+			record += " 28090"
+			wantPort = 28090
+		}
+		require.NoError(t, p.write(demoPIDFile, []byte(record), 0600))
+		pid, port, err := p.demoProcess(t.Context())
+		require.Equal(t, wantPort, port)
 		require.NoError(t, err)
 		require.Equal(t, ui.Process.Pid, pid)
 		// A stale PID pointing to another project's UI must be ignored.
 		p.docker.Dir = filepath.Join(dir, "another-project")
-		pid, err = p.demoPID(t.Context())
+		pid, _, err = p.demoProcess(t.Context())
 		require.NoError(t, err)
 		require.Zero(t, pid)
 		return nil
 	}))
-	require.NoError(t, store.Down(t.Context(), m.ClusterID, false, io.Discard, io.Discard))
-	select {
-	case <-done:
-		t.Fatal("down stopped the UI")
-	default:
-	}
-	require.NoError(t, store.Down(t.Context(), m.ClusterID, true, io.Discard, io.Discard))
+	require.NoError(t, store.Down(t.Context(), m.ClusterID, destroy, io.Discard, io.Discard))
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
-		t.Fatal("destroy left the UI running")
+		t.Fatal("UI still running after shutdown")
 	}
-	require.NoDirExists(t, dir)
+	if destroy {
+		require.NoDirExists(t, dir)
+	} else {
+		require.FileExists(t, filepath.Join(dir, currentFile))
+		require.NoFileExists(t, filepath.Join(dir, demoPIDFile))
+	}
 }

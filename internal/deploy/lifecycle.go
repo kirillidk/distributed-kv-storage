@@ -262,9 +262,9 @@ func (s *Store) Down(ctx context.Context, id string, destroy bool, out, diag io.
 			if err != nil {
 				return err
 			}
-			if err := p.stopDemo(ctx); err != nil {
-				return fmt.Errorf("stop demo for %q: %w", id, err)
-			}
+		}
+		if err := p.stopDemo(ctx); err != nil {
+			return fmt.Errorf("stop demo for %q: %w", id, err)
 		}
 		if err = p.docker.Compose(ctx, "", diag, diag, "down"); err != nil {
 			return err

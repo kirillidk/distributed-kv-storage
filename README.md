@@ -121,10 +121,16 @@ Adding a column leaves placement unchanged.
 
 `kvctl up`, `apply` and `down` manage Docker Compose projects.
 `kvctl --cluster ID` resolves the proxy from the saved Compose project.
-The UI is optional. Start Docker with Compose and install the client from
+Start Docker with Compose and install the client from
 the repository root. The seven-shard examples use the project ID `final-7`.
 If the earlier three-shard project `final` occupies the default ports, run
-`kvctl demo stop final` and `kvctl down final` first. Both keep its data.
+`kvctl down final` first. This keeps its data.
+
+`kvctl up` builds and starts the cluster, attaches the replica dashboard and
+prints its URL. Open the link in the terminal. The default is
+[127.0.0.1:8090/#replicas](http://127.0.0.1:8090/#replicas). If another
+process is using 8090, the dashboard picks a free loopback port.
+Run subsequent commands in the same shell if you set `KVCTL_HOME` there.
 
 ```sh
 go install ./cmd/kvctl
@@ -132,7 +138,6 @@ kvctl up -f examples/base.yaml
 kvctl --cluster final-7 set order-0 paid 0
 kvctl --cluster final-7 set order-1 packed 0
 kvctl --cluster final-7 set order-3 shipped 0
-kvctl demo final-7
 
 kvctl apply -f examples/selected.yaml
 kvctl apply -f examples/column.yaml
@@ -142,7 +147,6 @@ kvctl apply -f examples/with-d.yaml
 kvctl --cluster final-7 get order-0
 kvctl --cluster final-7 get order-1
 kvctl --cluster final-7 get order-3
-kvctl demo stop final-7
 kvctl down final-7
 ```
 
@@ -150,11 +154,13 @@ Confirm each diff with `y`. The expected engine replacements are five, two,
 zero on repeat with the same generation, and zero when adding D. The last
 step adds seven learner containers and admits their replicas one shard at a
 time. The 21 original engines and the proxy keep running during that step.
-The matrix at [127.0.0.1:8090/#replicas](http://127.0.0.1:8090/#replicas)
-shows 28/28 ready replicas and the four-voter quorum of three. Start background
-writes from the matrix before adding the column. `kvctl demo stop final-7`
-stops the UI independently of the cluster. `kvctl demo final-7` reattaches.
-`kvctl down final-7` leaves the UI running.
+The matrix shows 28/28 ready replicas and the four-voter quorum of three.
+Start background writes from the matrix before adding the column.
+
+`kvctl down final-7` stops the project's dashboard and containers, keeping
+the data. Use `kvctl up --no-ui -f examples/base.yaml` to skip starting
+the dashboard. `kvctl demo stop final-7` stops only the dashboard.
+`kvctl demo final-7` starts it again or prints the existing URL.
 
 The first `up` builds the images and waits for a ready leader with quorum in
 each shard. The proxy and clusterstat bind to loopback on ports 9000 and 8080.

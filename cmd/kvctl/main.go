@@ -22,7 +22,7 @@ import (
 
 const usage = `usage: kvctl (--address HOST:PORT | --cluster ID) [--timeout DURATION] COMMAND [ARGS...]
        kvctl -i (--cluster ID | --address HOST:PORT)
-       kvctl up -f PATH
+       kvctl up -f PATH [--no-ui]
        kvctl apply -f PATH | kvctl down ID
        kvctl demo ID | kvctl demo stop ID
        kvctl manifest COMMAND

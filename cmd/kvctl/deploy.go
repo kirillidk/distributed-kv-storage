@@ -211,7 +211,9 @@ func runClusterSetup(ctx context.Context, action string, args []string, out, dia
 	flags.IntVar(&options.ProxyPort, "proxy-port", 0, "proxy host port (initial default 9000)")
 	flags.IntVar(&options.ClusterstatPort, "clusterstat-port", 0, "clusterstat host port (initial default 8080)")
 	timeout := 5 * time.Minute
+	var noUI bool
 	if action == "up" {
+		flags.BoolVar(&noUI, "no-ui", false, "skip starting the replica dashboard")
 		flags.DurationVar(&timeout, "timeout", timeout, "deadline including image build and readiness")
 	}
 	command := "kvctl up"
@@ -261,5 +263,13 @@ func runClusterSetup(ctx context.Context, action string, args []string, out, dia
 	if err != nil {
 		return err
 	}
-	return store.Up(wait, m, options, out, diag)
+	if err := store.Up(wait, m, options, out, diag); err != nil || noUI {
+		return err
+	}
+	url, err := store.StartDemo(wait, m.ClusterID, diag)
+	if err != nil {
+		return fmt.Errorf("cluster %q is running but the UI failed to start: %w (retry with kvctl demo %s)", m.ClusterID, err, m.ClusterID)
+	}
+	_, err = fmt.Fprintln(out, url)
+	return err
 }
