@@ -17,8 +17,8 @@ remain readable. Use `engine_builds`, `build` and `build_overrides` in new files
 The following excerpt omits addresses, defaults and engine commands.
 
 ```yaml
-cluster_id: final
-shard_count: 3
+cluster_id: final-7
+shard_count: 7
 engines_per_node: 1
 shards:
   build: stable
@@ -27,7 +27,7 @@ shards:
     b: {}
     c:
       overrides:
-        - shards: "0-1"
+        - shards: "0-1, 3, 5-6"
           build: compressed
 ```
 
@@ -53,13 +53,13 @@ shards:
 | `shard_sets[].columns.<name>.replica_overrides.<shard_id>.build` | Engine build for one replica. |
 | `shard_sets[].placement.voters` | Manual placement by voter node IDs, which also serve as column names. |
 
-For example, `shard_count: 3` generates `shard-0`, `shard-1` and `shard-2`. The cluster ID is separate from shard names.
+For example, `shard_count: 7` generates `shard-0` through `shard-6`. The cluster ID is separate from shard names.
 Generated node IDs use the shared prefix once when possible. A group with one shard yields an ID such as `shard-10-b`.
 Build priority runs from replica to column to node override to shard set.
 
 Each rule under `overrides` requires a `shards` string and a named `build`.
 Use a single number (`"1"`), an inclusive range (`"0-2"`), a list
-(`"1,3,5"`) or a combination (`"0-2, 5, 8-10"`). Numbers run from zero
+(`"1,3,5"`) or a combination (`"0-1, 3, 5-6"`). Numbers run from zero
 through `shard_count - 1`. With 64 shards, `"1"` selects `shard-01`.
 A number may appear only once per column. The same number may appear in
 multiple columns.
@@ -119,12 +119,13 @@ kvctl apply -f examples/selected.yaml
 kvctl apply -f examples/column.yaml
 kvctl apply -f examples/column.yaml
 kvctl apply -f examples/with-d.yaml
-kvctl down final
+kvctl down final-7
 ```
 
-In this sequence, the two build updates replace `shard-0/c` and `shard-1/c`,
-then `shard-2/c`. Repeating `column.yaml` keeps the generation and all PIDs.
-Adding D brings the ready count to 12/12 and preserves all nine existing PIDs.
+The first update replaces five engines in column C on shards 0, 1, 3, 5 and 6.
+The second replaces the other two on shards 2 and 4. Repeating `column.yaml`
+keeps the generation and all PIDs. Adding D brings the ready count from
+21/21 to 28/28 and preserves all 21 existing engine PIDs.
 
 A build update keeps replica addresses and WAL bindings. A column addition
 adds exactly one replica per shard and preserves the coordinator, existing

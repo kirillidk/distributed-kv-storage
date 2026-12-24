@@ -89,10 +89,10 @@ states of the same cluster.
 
 | Target | Change from the previous state |
 | --- | --- |
-| [base.yaml](examples/base.yaml) | Three shards, three columns, nine engines using `stable` |
-| [selected.yaml](examples/selected.yaml) | Switch shards 0 and 1 in C to `compressed` with `overrides` and the selector `"0-1"` |
-| [column.yaml](examples/column.yaml) | Switch the remaining shard 2 in C to `compressed` |
-| [with-d.yaml](examples/with-d.yaml) | Add column D with three new replicas, keeping the nine existing engines |
+| [base.yaml](examples/base.yaml) | Seven shards, three columns, 21 engines using `stable` |
+| [selected.yaml](examples/selected.yaml) | Switch shards 0, 1, 3, 5 and 6 in C to `compressed` with `shards: "0-1, 3, 5-6"` |
+| [column.yaml](examples/column.yaml) | Switch the remaining shards 2 and 4 in C to `compressed` |
+| [with-d.yaml](examples/with-d.yaml) | Add column D with seven new replicas, keeping the 21 existing engines |
 
 Inspect the explicit node addresses, replica paths and engine commands offline.
 
@@ -122,47 +122,49 @@ Adding a column leaves placement unchanged.
 `kvctl up`, `apply` and `down` manage Docker Compose projects.
 `kvctl --cluster ID` resolves the proxy from the saved Compose project.
 The UI is optional. Start Docker with Compose and install the client from
-the repository root.
+the repository root. The seven-shard examples use the project ID `final-7`.
+If the earlier three-shard project `final` occupies the default ports, run
+`kvctl demo stop final` and `kvctl down final` first. Both keep its data.
 
 ```sh
 go install ./cmd/kvctl
 kvctl up -f examples/base.yaml
-kvctl --cluster final set order-0 paid 0
-kvctl --cluster final set order-1 packed 0
-kvctl --cluster final set order-3 shipped 0
-kvctl demo final
+kvctl --cluster final-7 set order-0 paid 0
+kvctl --cluster final-7 set order-1 packed 0
+kvctl --cluster final-7 set order-3 shipped 0
+kvctl demo final-7
 
 kvctl apply -f examples/selected.yaml
 kvctl apply -f examples/column.yaml
 kvctl apply -f examples/column.yaml
 kvctl apply -f examples/with-d.yaml
 
-kvctl --cluster final get order-0
-kvctl --cluster final get order-1
-kvctl --cluster final get order-3
-kvctl demo stop final
-kvctl down final
+kvctl --cluster final-7 get order-0
+kvctl --cluster final-7 get order-1
+kvctl --cluster final-7 get order-3
+kvctl demo stop final-7
+kvctl down final-7
 ```
 
-Confirm each diff with `y`. The expected engine replacements are two, one,
+Confirm each diff with `y`. The expected engine replacements are five, two,
 zero on repeat with the same generation, and zero when adding D. The last
-step adds three learner containers and admits their replicas one shard at a
-time. The nine original engines and the proxy keep running during that step.
+step adds seven learner containers and admits their replicas one shard at a
+time. The 21 original engines and the proxy keep running during that step.
 The matrix at [127.0.0.1:8090/#replicas](http://127.0.0.1:8090/#replicas)
-shows 12/12 ready replicas and the four-voter quorum of three. Start background
-writes from the matrix before adding the column. `kvctl demo stop final`
-stops the UI independently of the cluster. `kvctl demo final` reattaches.
-`kvctl down final` leaves the UI running.
+shows 28/28 ready replicas and the four-voter quorum of three. Start background
+writes from the matrix before adding the column. `kvctl demo stop final-7`
+stops the UI independently of the cluster. `kvctl demo final-7` reattaches.
+`kvctl down final-7` leaves the UI running.
 
 The first `up` builds the images and waits for a ready leader with quorum in
 each shard. The proxy and clusterstat bind to loopback on ports 9000 and 8080.
 Show or validate the generated Compose file offline with
 `kvctl cluster render -f examples/base.yaml`. Use `kvctl cluster list`,
-`kvctl cluster status final`, or `kvctl cluster logs final --node shard-1-c`
+`kvctl cluster status final-7`, or `kvctl cluster logs final-7 --node shard-1-c`
 to inspect the deployment.
 
 To warm the actual show project, run `kvctl up -f examples/base.yaml` and
-`kvctl down final` in advance. The images, project configuration and volumes
+`kvctl down final-7` in advance. The images, project configuration and volumes
 remain available. After adding D, reopen the saved topology with
 `kvctl up -f examples/with-d.yaml`. For a clean rehearsal keep the same
 `cluster_id` across all four copies, and choose an ID unique to that rehearsal.
@@ -184,7 +186,7 @@ Run `make demo` to test network failures in a separate emulator. It starts
 local processes with [a loopback manifest](cmd/emulator/testdata/isolated.yaml),
 routes traffic through TCP proxies and keeps its data under
 `.demo-data/isolated/`. The emulator needs port 8090. If the Docker UI is
-already running, `kvctl demo stop final` releases that port while the
+already running, `kvctl demo stop final-7` releases that port while the
 Docker cluster keeps running.
 
 Select a node in the UI and isolate it to see the remaining replicas

@@ -86,7 +86,7 @@ func TestFinalDemoColumn(t *testing.T) {
 			})
 		}
 	}
-	require.NoError(t, seedFinal(t.Context(), f.proxy))
+	require.NoError(t, seedFinal(t.Context(), f.proxy, f.paths["base"]))
 	checkProxy("paid")
 	apply("selected")
 	checkProxy("paid")

@@ -1,6 +1,6 @@
 version: 1
-cluster_id: final
-shard_count: 3
+cluster_id: final-7
+shard_count: 7
 engines_per_node: 1
 
 defaults:
@@ -24,7 +24,5 @@ shards:
   columns:
     a: {}
     b: {}
-    c:
-      build: compressed
-    d:
-      build: compressed
+    c: {build: compressed}
+    d: {build: compressed}

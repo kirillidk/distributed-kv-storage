@@ -310,7 +310,7 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if *seed {
-		if err := seedFinal(ctx, *proxy); err != nil {
+		if err := seedFinal(ctx, *proxy, *manifestPath); err != nil {
 			log.Fatal(err)
 		}
 		return

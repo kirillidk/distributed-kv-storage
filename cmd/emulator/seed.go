@@ -11,6 +11,7 @@ import (
 	"time"
 
 	kvv1 "github.com/kirillidk/distributed-kv-storage/api/gen/go/kv/v1"
+	"github.com/kirillidk/distributed-kv-storage/internal/manifest"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
@@ -19,9 +20,13 @@ import (
 const finalLoadRate = 12
 const finalSeedKeys = 256
 
-func seedFinal(ctx context.Context, proxy string) error {
+func seedFinal(ctx context.Context, proxy, manifestPath string) error {
 	if proxy == "" {
 		return errors.New("--seed-final requires --proxy-address")
+	}
+	m, err := manifest.Load(manifestPath)
+	if err != nil {
+		return err
 	}
 	conn, err := grpc.NewClient(proxy, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithDisableRetry())
 	if err != nil {
@@ -47,7 +52,7 @@ func seedFinal(ctx context.Context, proxy string) error {
 	start := "{\"orders\":[" + strings.Repeat(order+",", 70) + order + "],\"padding\":\""
 	const end = "\"}"
 	payload := []byte(start + strings.Repeat("x", 4096-len(start)-len(end)) + end)
-	sets := keysByShard("seed/order/", 3, finalSeedKeys)
+	sets := keysByShard("seed/order/", len(m.Shards), finalSeedKeys)
 	var workers sync.WaitGroup
 	for _, keys := range sets {
 		const concurrency = 4

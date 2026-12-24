@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -98,6 +99,17 @@ func newFinalFixture(t *testing.T) finalFixture {
 	for _, name := range []string{"base", "selected", "column", "with-d"} {
 		m, err := manifest.Load("../../examples/" + name + ".yaml")
 		require.NoError(t, err)
+		// Keep the process tests small. The first three shards cover both
+		// rollout steps (0 and 1, then 2) and the addition of column D.
+		require.GreaterOrEqual(t, len(m.Shards), 3)
+		m.Shards = m.Shards[:3]
+		used := make(map[string]bool)
+		for _, shard := range m.Shards {
+			for _, r := range shard.Replicas {
+				used[r.NodeID] = true
+			}
+		}
+		m.Nodes = slices.DeleteFunc(m.Nodes, func(n manifest.Node) bool { return !used[n.ID] })
 		for i, n := range m.Nodes {
 			if nodes[n.ID] == "" {
 				nodes[n.ID] = reserve()

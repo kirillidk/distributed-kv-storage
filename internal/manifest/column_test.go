@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -8,7 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestColumnAdditionRejectsMixedChangesAndFindsThreeAdds(t *testing.T) {
+func TestColumnAdditionRejectsMixedChangesAndAddsOneReplicaPerShard(t *testing.T) {
 	current, err := Load("../../examples/column.yaml")
 	require.NoError(t, err)
 	desired, err := Load("../../examples/with-d.yaml")
@@ -16,9 +17,10 @@ func TestColumnAdditionRejectsMixedChangesAndFindsThreeAdds(t *testing.T) {
 	plan, err := ColumnAddition(current, desired)
 	require.NoError(t, err)
 	require.Equal(t, "d", plan.Column)
-	require.Len(t, plan.Added, 3)
-	require.Len(t, plan.Nodes, 3)
-	for i, id := range []string{"shard-0-d", "shard-1-d", "shard-2-d"} {
+	require.Len(t, plan.Added, 7)
+	require.Len(t, plan.Nodes, len(current.Shards))
+	for i, shard := range current.Shards {
+		id := shard.ID + "-d"
 		require.Equal(t, id, plan.Nodes[i].ID)
 		require.Equal(t, id, plan.Added[i].Node.ID)
 	}
@@ -42,6 +44,33 @@ func TestColumnAdditionMatchesStableIDs(t *testing.T) {
 	addition, err := ColumnAddition(current, desired)
 	require.NoError(t, err)
 	require.Equal(t, "aa", addition.Column)
-	require.Len(t, addition.Added, 3)
+	require.Len(t, addition.Added, len(current.Shards))
 	require.Equal(t, "shard-0-aa", addition.Added[0].Replica.NodeID)
+}
+
+func TestDemoBuildChanges(t *testing.T) {
+	current, err := Load("../../examples/base.yaml")
+	require.NoError(t, err)
+	require.Len(t, current.Shards, 7)
+	require.Len(t, current.Nodes, 21)
+	for _, step := range []struct {
+		name   string
+		shards []int
+	}{
+		{"selected", []int{0, 1, 3, 5, 6}},
+		{"column", []int{2, 4}},
+		{"column", nil},
+	} {
+		next, err := Load("../../examples/" + step.name + ".yaml")
+		require.NoError(t, err)
+		changes, err := Plan(current, next)
+		require.NoError(t, err)
+		require.Len(t, changes, len(step.shards))
+		for i, change := range changes {
+			require.Equal(t, fmt.Sprintf("shard-%d", step.shards[i]), change.ShardID)
+			require.Equal(t, "c", change.ColumnID)
+			require.True(t, change.Restart())
+		}
+		current = next
+	}
 }
