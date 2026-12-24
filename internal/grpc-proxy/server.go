@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"sync"
 	"sync/atomic"
@@ -27,6 +28,7 @@ type replica struct {
 }
 
 type shard struct {
+	expanded atomic.Pointer[shard]
 	replicas []replica
 	// writer is the index of the last known leader, or -1 during discovery.
 	writer atomic.Int32
@@ -43,6 +45,13 @@ type server struct {
 }
 
 func NewServer(manifestPath string) (*server, error) {
+	return NewServerWithColumn(manifestPath, "")
+}
+
+func NewServerWithColumn(manifestPath, columnPath string) (*server, error) {
+	return NewWatchingServer(manifestPath, columnPath, "")
+}
+func NewWatchingServer(manifestPath, columnPath, watchPath string) (*server, error) {
 	cfg, err := manifest.Load(manifestPath)
 	if err != nil {
 		return nil, err
@@ -85,6 +94,21 @@ func NewServer(manifestPath string) (*server, error) {
 		}
 		s.shards = append(s.shards, state)
 	}
+	if columnPath != "" {
+		if err := s.watchColumn(watchCtx, cfg, columnPath); err != nil {
+			return nil, errors.Join(err, s.Close())
+		}
+	}
+	if watchPath != "" {
+		s.watches.Go(func() {
+			err := manifest.WatchColumns(watchCtx, cfg, watchPath, func(plan *manifest.ColumnAdditionPlan) error {
+				return s.addColumn(watchCtx, plan)
+			})
+			if err != nil {
+				slog.Error("watch manifest", "error", err)
+			}
+		})
+	}
 	return s, nil
 }
 
@@ -92,16 +116,20 @@ func (s *server) Close() error {
 	if s.stopWatches != nil {
 		s.stopWatches()
 	}
+	s.watches.Wait()
 	var err error
 	for _, conn := range s.conns {
 		err = errors.Join(err, conn.Close())
 	}
-	s.watches.Wait()
 	return err
 }
 
 func (s *server) shardFor(key []byte) *shard {
-	return s.shards[sharding.ForKey(key, uint32(len(s.shards)))]
+	base := s.shards[sharding.ForKey(key, uint32(len(s.shards)))]
+	if expanded := base.expanded.Load(); expanded != nil {
+		return expanded
+	}
+	return base
 }
 
 func read[T any](sh *shard, call func(kvv1.KVServiceClient) (T, error)) (response T, err error) {

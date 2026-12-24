@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"strconv"
@@ -19,10 +20,11 @@ import (
 )
 
 type Server struct {
-	httpServer *http.Server
-	collector  *collector.Collector
-	logs       *logclient.Client
-	prom       *promclient.Client
+	httpServer  *http.Server
+	collector   *collector.Collector
+	logs        *logclient.Client
+	prom        *promclient.Client
+	metricsHTTP *http.Client
 }
 
 func New(addr string, col *collector.Collector, components []config.Component, checkTimeout time.Duration, prometheusURL string) *Server {
@@ -32,6 +34,8 @@ func New(addr string, col *collector.Collector, components []config.Component, c
 		collector: col,
 		logs:      logclient.New(components, checkTimeout),
 		prom:      promclient.New(prometheusURL, 5*time.Second),
+		metricsHTTP: &http.Client{Timeout: checkTimeout, Transport: &http.Transport{},
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		httpServer: &http.Server{
 			Addr:              addr,
 			Handler:           mux,
@@ -41,6 +45,7 @@ func New(addr string, col *collector.Collector, components []config.Component, c
 
 	mux.HandleFunc("GET /api/v1/components", s.handleComponents)
 	mux.HandleFunc("GET /api/v1/components/{node_id}/{type}/logs", s.handleComponentLogsAPI)
+	mux.HandleFunc("GET /api/v1/components/{node_id}/kv-engine/metrics", s.handleEngineMetrics)
 	mux.HandleFunc("GET /api/v1/metrics/query_range", s.handleMetricsQueryRange)
 	mux.HandleFunc("GET /api/v1/metrics/status", s.handleMetricsStatus)
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
@@ -49,6 +54,11 @@ func New(addr string, col *collector.Collector, components []config.Component, c
 	mux.HandleFunc("GET /metrics", s.serveMetricsPage)
 
 	return s
+}
+
+func (s *Server) AddComponents(components []config.Component) {
+	s.logs.AddComponents(components)
+	s.collector.AddComponents(components)
 }
 
 func (s *Server) Start() error {
@@ -62,7 +72,8 @@ func (s *Server) Start() error {
 }
 
 func (s *Server) Shutdown(ctx context.Context) error {
-	return s.httpServer.Shutdown(ctx)
+	s.metricsHTTP.CloseIdleConnections()
+	return errors.Join(s.httpServer.Shutdown(ctx), s.logs.Close())
 }
 
 // ServeManifestStatus registers the cluster's read-only rollout endpoint.

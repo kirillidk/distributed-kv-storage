@@ -11,6 +11,7 @@ import (
 	"github.com/kirillidk/distributed-kv-storage/internal/clusterstat/collector"
 	"github.com/kirillidk/distributed-kv-storage/internal/clusterstat/config"
 	"github.com/kirillidk/distributed-kv-storage/internal/clusterstat/server"
+	"github.com/kirillidk/distributed-kv-storage/internal/manifest"
 )
 
 func main() {
@@ -42,6 +43,17 @@ func main() {
 
 	srv := server.New(cfg.Listen, col, cfg.Components, cfg.CheckTimeout, cfg.PrometheusURL)
 	srv.ServeManifestStatus(cfg.ClusterID, cfg.CoordinatorID)
+
+	if cfg.WatchPath != "" {
+		go func() {
+			if err := manifest.WatchColumns(ctx, cfg.Topology, cfg.WatchPath, func(plan *manifest.ColumnAdditionPlan) error {
+				srv.AddComponents(config.Components(plan.Desired))
+				return nil
+			}); err != nil {
+				log.Printf("watch manifest: %v", err)
+			}
+		}()
+	}
 
 	errCh := make(chan error, 1)
 	go func() {

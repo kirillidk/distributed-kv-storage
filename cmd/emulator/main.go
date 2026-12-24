@@ -38,7 +38,7 @@ func (c *cluster) handler(host string) http.Handler {
 		for _, n := range c.nodes {
 			nodes = append(nodes, n.nodeState)
 		}
-		jsonReply(w, map[string]any{"nodes": nodes, "links": c.links, "shards": c.shards, "rate": c.rate, "max_rate": maxLoadRate, "events": c.events, "key_count": c.keyCount, "value_bytes": c.valueBytes, "busy": c.busy, "proof": c.proof, "direct_peers": c.directPeers, "final_demo": c.dashboardEnabled, "default_load_rate": finalLoadRate, "dashboard": c.demoView, "active_load": c.activeLoad})
+		jsonReply(w, map[string]any{"controller_pid": os.Getpid(), "project_id": c.projectID, "attached": c.power != nil, "nodes": nodes, "links": c.links, "shards": c.shards, "rate": c.rate, "max_rate": maxLoadRate, "events": c.events, "key_count": c.keyCount, "value_bytes": c.valueBytes, "busy": c.busy, "proof": c.proof, "direct_peers": c.directPeers, "final_demo": c.dashboardEnabled, "default_load_rate": finalLoadRate, "dashboard": c.demoView, "active_load": c.activeLoad})
 	})
 	mux.HandleFunc("GET /api/key", func(w http.ResponseWriter, r *http.Request) {
 		key := r.URL.Query().Get("key")
@@ -64,7 +64,11 @@ func (c *cluster) handler(host string) http.Handler {
 			http.Error(w, "Некорректный запрос", 400)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 1500*time.Millisecond)
+		timeout := 1500 * time.Millisecond
+		if c.power != nil && (a.Action == "kill" || a.Action == "start") {
+			timeout = 15 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
 		if a.Action == "read" {
 			if a.Key == "" {
@@ -90,14 +94,31 @@ func (c *cluster) handler(host string) http.Handler {
 		var err error
 		switch a.Action {
 		case "proof":
+			if c.power != nil {
+				http.Error(w, "Действие недоступно для Docker", 409)
+				return
+			}
 			c.beginProof()
 		case "restore":
+			if c.power != nil {
+				http.Error(w, "Запустите выбранную реплику", 409)
+				return
+			}
 			err = c.restore()
 		case "start", "kill", "isolate", "reconnect":
+			c.mu.Lock()
 			if a.Index == nil || *a.Index < 0 || *a.Index >= len(c.nodes) {
+				c.mu.Unlock()
 				http.Error(w, "Неизвестный узел", 400)
 				return
 			}
+			name := c.nodes[*a.Index].Name
+			c.mu.Unlock()
+			if c.power != nil {
+				err = c.power(ctx, name, a.Action == "start")
+				break
+			}
+
 			switch a.Action {
 			case "start":
 				err = c.start(*a.Index)
@@ -190,29 +211,34 @@ func run(ctx context.Context, port int, manifestPath string, options clusterOpti
 		}
 	}
 	log.Printf("Preparing cluster from manifest %s", manifestPath)
-	c, err := newCluster(dir, repl, manifestPath, options)
+	c, err := startCluster(ctx, dir, repl, manifestPath, options)
 	if err != nil {
 		return err
 	}
-	defer c.close()
+	defer func() {
+		c.close()
+		if final != nil && final.stat != nil {
+			final.stat.stop()
+		}
+	}()
 
 	var proxyDone <-chan struct{}
-	var proxy, stat *demoProcess
+	var proxy *demoProcess
 	if final != nil {
-		// Direct peers share one expanded snapshot for the lifetime of this run.
+		// Each snapshot is immutable for the lifetime of the demo.
 		snapshot := c.nodes[0].manifest
-		proxy, err = startDemoProcess("grpc-proxy", "--manifest", snapshot, "--listen", options.proxyAddress)
+		proxyArgs := []string{"--manifest", snapshot, "--listen", options.proxyAddress, "--column-manifest", c.columnPath}
+		proxy, err = startDemoProcess("grpc-proxy", proxyArgs...)
 		if err != nil {
 			return err
 		}
 		defer proxy.stop()
-		stat, err = startDemoProcess("clusterstat", "--manifest", snapshot, "--listen", final.statAddress)
+		final.stat, err = startDemoProcess("clusterstat", "--manifest", snapshot, "--listen", final.statAddress)
 		if err != nil {
 			return err
 		}
-		defer stat.stop()
 		proxyDone = proxy.done
-		state, err := final.waitReady(ctx, c, proxy, stat)
+		state, err := final.waitReady(ctx, c, proxy)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
@@ -222,9 +248,8 @@ func run(ctx context.Context, port int, manifestPath string, options clusterOpti
 		c.dashboardEnabled = true
 		c.workers.Go(func() { final.observe(c.ctx, c) })
 		final.printReady(l.Addr().String(), state)
-		fmt.Printf("\nSecond terminal (repository root):\nexport PATH=\"$PWD/.demo-bin:$PATH\"\nexport REPL_MANIFEST_TOKEN=\"$(cat %q)\"\nkvctl --address %s\n\n", filepath.Join(final.dataDir, "manifest-token"), options.proxyAddress)
+		fmt.Printf("\nkvctl --address %s\n\n", options.proxyAddress)
 	}
-
 	host := l.Addr().String()
 	srv := &http.Server{Handler: c.handler(host), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second}
 	log.Printf("Cluster demo at http://%s (manifest %s)", host, manifestPath)
@@ -252,18 +277,35 @@ func run(ctx context.Context, port int, manifestPath string, options clusterOpti
 
 func main() {
 	port := flag.Int("port", 8090, "local UI port")
-	manifestPath := flag.String("manifest", "examples/demo.yaml", "local cluster YAML manifest")
+	manifestPath := flag.String("manifest", "cmd/emulator/testdata/isolated.yaml", "local cluster YAML manifest")
 	direct := flag.Bool("direct-peers", false, "use direct repl peer connections and disable network isolation")
 	proxy := flag.String("proxy-address", "", "route demo writes through this gRPC proxy")
 	finalMode := flag.Bool("final", false, "manage grpc-proxy and clusterstat for the final demo")
 	seed := flag.Bool("seed-final", false, "write demo JSON and control keys through grpc-proxy")
 	stat := flag.String("clusterstat-address", "127.0.0.1:8080", "clusterstat HTTP address for the final demo")
-	dataDir := flag.String("final-data-dir", ".demo-data/final", "directory for the final demo's rollout state and token")
+	startupTimeout := flag.Duration("startup-timeout", 45*time.Second, "time to wait for replicas and a quorum per shard")
+	dataDir := flag.String("final-data-dir", ".demo-data/presentation", "directory for the final demo's rollout state and token")
+	attachManifest := flag.String("attach-manifest", "", "attach the UI to an existing cluster without starting nodes")
+	attachProxy := flag.String("attach-proxy-address", "", "proxy address for attached UI")
 	flag.Parse()
+	if *startupTimeout <= 0 {
+		log.Fatal("--startup-timeout must be positive")
+	}
+	if *attachManifest != "" {
+		if *attachProxy == "" {
+			log.Fatal("--attach-proxy-address is required with --attach-manifest")
+		}
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		if err := runAttached(ctx, *port, *attachManifest, *attachProxy, *stat); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	options := clusterOptions{directPeers: *direct, proxyAddress: *proxy}
 	var final *finalDemo
 	if *finalMode {
-		final = &finalDemo{statAddress: *stat, dataDir: *dataDir}
+		final = &finalDemo{startupTimeout: *startupTimeout, statAddress: *stat, dataDir: *dataDir}
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()

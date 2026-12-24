@@ -403,3 +403,22 @@ func TestConfigurationWALFailureAndCorruption(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, before, actual)
 }
+
+func TestCatchupBatchSyncFailure(t *testing.T) {
+	r := testMembershipRaft(t)
+	appendMembership(t, r, 1, 0, 1, &raftv1.LogEntry{Term: 1, Payload: []byte("first")})
+	before, err := os.ReadFile(r.wal.file.Name())
+	require.NoError(t, err)
+	r.wal.file = failingSyncFile{r.wal.file}
+	reply, err := r.AppendEntries(t.Context(), &raftv1.AppendEntriesRequest{
+		Term: 1, LeaderId: "n2", PrevLogIndex: 1, PrevLogTerm: 1, LeaderCommit: 3,
+		Entries: []*raftv1.LogEntry{{Term: 1, Payload: []byte("two")}, {Term: 1, Payload: []byte("three")}},
+	})
+	require.Equal(t, codes.Unavailable, status.Code(err))
+	require.Nil(t, reply)
+	require.Equal(t, uint64(1), r.hard.CommitIndex)
+	require.Equal(t, uint64(1), r.wal.LastEntryIndex())
+	after, err := os.ReadFile(r.wal.file.Name())
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+}

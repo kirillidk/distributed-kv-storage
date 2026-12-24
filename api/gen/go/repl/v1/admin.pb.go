@@ -562,6 +562,228 @@ func (x *JoinShardResponse) GetReason() string {
 	return ""
 }
 
+// Keep the original JoinShardResponse field numbers for existing clients.
+type GetJoinStatusResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	OperationId   string                 `protobuf:"bytes,1,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`
+	Phase         JoinPhase              `protobuf:"varint,2,opt,name=phase,proto3,enum=repl.v1.JoinPhase" json:"phase,omitempty"`
+	Target        *JoinReplicaStatus     `protobuf:"bytes,3,opt,name=target,proto3" json:"target,omitempty"`
+	CatchupIndex  uint64                 `protobuf:"varint,4,opt,name=catchup_index,json=catchupIndex,proto3" json:"catchup_index,omitempty"`
+	CatchupOffset uint64                 `protobuf:"varint,5,opt,name=catchup_offset,json=catchupOffset,proto3" json:"catchup_offset,omitempty"`
+	LeaderId      string                 `protobuf:"bytes,6,opt,name=leader_id,json=leaderId,proto3" json:"leader_id,omitempty"`
+	Reason        string                 `protobuf:"bytes,7,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetJoinStatusResponse) Reset() {
+	*x = GetJoinStatusResponse{}
+	mi := &file_repl_v1_admin_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetJoinStatusResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetJoinStatusResponse) ProtoMessage() {}
+
+func (x *GetJoinStatusResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_repl_v1_admin_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetJoinStatusResponse.ProtoReflect.Descriptor instead.
+func (*GetJoinStatusResponse) Descriptor() ([]byte, []int) {
+	return file_repl_v1_admin_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *GetJoinStatusResponse) GetOperationId() string {
+	if x != nil {
+		return x.OperationId
+	}
+	return ""
+}
+
+func (x *GetJoinStatusResponse) GetPhase() JoinPhase {
+	if x != nil {
+		return x.Phase
+	}
+	return JoinPhase_JOIN_PHASE_UNSPECIFIED
+}
+
+func (x *GetJoinStatusResponse) GetTarget() *JoinReplicaStatus {
+	if x != nil {
+		return x.Target
+	}
+	return nil
+}
+
+func (x *GetJoinStatusResponse) GetCatchupIndex() uint64 {
+	if x != nil {
+		return x.CatchupIndex
+	}
+	return 0
+}
+
+func (x *GetJoinStatusResponse) GetCatchupOffset() uint64 {
+	if x != nil {
+		return x.CatchupOffset
+	}
+	return 0
+}
+
+func (x *GetJoinStatusResponse) GetLeaderId() string {
+	if x != nil {
+		return x.LeaderId
+	}
+	return ""
+}
+
+func (x *GetJoinStatusResponse) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+type PreviewManifestRequest struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	ClusterId       string                 `protobuf:"bytes,1,opt,name=cluster_id,json=clusterId,proto3" json:"cluster_id,omitempty"`
+	DesiredManifest []byte                 `protobuf:"bytes,2,opt,name=desired_manifest,json=desiredManifest,proto3" json:"desired_manifest,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *PreviewManifestRequest) Reset() {
+	*x = PreviewManifestRequest{}
+	mi := &file_repl_v1_admin_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PreviewManifestRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PreviewManifestRequest) ProtoMessage() {}
+
+func (x *PreviewManifestRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_repl_v1_admin_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PreviewManifestRequest.ProtoReflect.Descriptor instead.
+func (*PreviewManifestRequest) Descriptor() ([]byte, []int) {
+	return file_repl_v1_admin_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *PreviewManifestRequest) GetClusterId() string {
+	if x != nil {
+		return x.ClusterId
+	}
+	return ""
+}
+
+func (x *PreviewManifestRequest) GetDesiredManifest() []byte {
+	if x != nil {
+		return x.DesiredManifest
+	}
+	return nil
+}
+
+type PreviewManifestResponse struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	NodeId          string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	CurrentRevision string                 `protobuf:"bytes,2,opt,name=current_revision,json=currentRevision,proto3" json:"current_revision,omitempty"`
+	Generation      uint64                 `protobuf:"varint,3,opt,name=generation,proto3" json:"generation,omitempty"`
+	Diff            string                 `protobuf:"bytes,4,opt,name=diff,proto3" json:"diff,omitempty"`
+	// Present only when this target has already been accepted but is unfinished.
+	Pending       *ManifestOperation `protobuf:"bytes,5,opt,name=pending,proto3" json:"pending,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PreviewManifestResponse) Reset() {
+	*x = PreviewManifestResponse{}
+	mi := &file_repl_v1_admin_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PreviewManifestResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PreviewManifestResponse) ProtoMessage() {}
+
+func (x *PreviewManifestResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_repl_v1_admin_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PreviewManifestResponse.ProtoReflect.Descriptor instead.
+func (*PreviewManifestResponse) Descriptor() ([]byte, []int) {
+	return file_repl_v1_admin_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *PreviewManifestResponse) GetNodeId() string {
+	if x != nil {
+		return x.NodeId
+	}
+	return ""
+}
+
+func (x *PreviewManifestResponse) GetCurrentRevision() string {
+	if x != nil {
+		return x.CurrentRevision
+	}
+	return ""
+}
+
+func (x *PreviewManifestResponse) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+func (x *PreviewManifestResponse) GetDiff() string {
+	if x != nil {
+		return x.Diff
+	}
+	return ""
+}
+
+func (x *PreviewManifestResponse) GetPending() *ManifestOperation {
+	if x != nil {
+		return x.Pending
+	}
+	return nil
+}
+
 type ApplyManifestRequest struct {
 	state              protoimpl.MessageState `protogen:"open.v1"`
 	ClusterId          string                 `protobuf:"bytes,1,opt,name=cluster_id,json=clusterId,proto3" json:"cluster_id,omitempty"`
@@ -575,7 +797,7 @@ type ApplyManifestRequest struct {
 
 func (x *ApplyManifestRequest) Reset() {
 	*x = ApplyManifestRequest{}
-	mi := &file_repl_v1_admin_proto_msgTypes[4]
+	mi := &file_repl_v1_admin_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -587,7 +809,7 @@ func (x *ApplyManifestRequest) String() string {
 func (*ApplyManifestRequest) ProtoMessage() {}
 
 func (x *ApplyManifestRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_repl_v1_admin_proto_msgTypes[4]
+	mi := &file_repl_v1_admin_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -600,7 +822,7 @@ func (x *ApplyManifestRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApplyManifestRequest.ProtoReflect.Descriptor instead.
 func (*ApplyManifestRequest) Descriptor() ([]byte, []int) {
-	return file_repl_v1_admin_proto_rawDescGZIP(), []int{4}
+	return file_repl_v1_admin_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *ApplyManifestRequest) GetClusterId() string {
@@ -647,7 +869,7 @@ type ApplyManifestResponse struct {
 
 func (x *ApplyManifestResponse) Reset() {
 	*x = ApplyManifestResponse{}
-	mi := &file_repl_v1_admin_proto_msgTypes[5]
+	mi := &file_repl_v1_admin_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -659,7 +881,7 @@ func (x *ApplyManifestResponse) String() string {
 func (*ApplyManifestResponse) ProtoMessage() {}
 
 func (x *ApplyManifestResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_repl_v1_admin_proto_msgTypes[5]
+	mi := &file_repl_v1_admin_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -672,7 +894,7 @@ func (x *ApplyManifestResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApplyManifestResponse.ProtoReflect.Descriptor instead.
 func (*ApplyManifestResponse) Descriptor() ([]byte, []int) {
-	return file_repl_v1_admin_proto_rawDescGZIP(), []int{5}
+	return file_repl_v1_admin_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ApplyManifestResponse) GetOperation() *ManifestOperation {
@@ -693,7 +915,7 @@ type GetManifestStatusRequest struct {
 
 func (x *GetManifestStatusRequest) Reset() {
 	*x = GetManifestStatusRequest{}
-	mi := &file_repl_v1_admin_proto_msgTypes[6]
+	mi := &file_repl_v1_admin_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -705,7 +927,7 @@ func (x *GetManifestStatusRequest) String() string {
 func (*GetManifestStatusRequest) ProtoMessage() {}
 
 func (x *GetManifestStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_repl_v1_admin_proto_msgTypes[6]
+	mi := &file_repl_v1_admin_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -718,7 +940,7 @@ func (x *GetManifestStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetManifestStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetManifestStatusRequest) Descriptor() ([]byte, []int) {
-	return file_repl_v1_admin_proto_rawDescGZIP(), []int{6}
+	return file_repl_v1_admin_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *GetManifestStatusRequest) GetClusterId() string {
@@ -749,7 +971,7 @@ type GetManifestStatusResponse struct {
 
 func (x *GetManifestStatusResponse) Reset() {
 	*x = GetManifestStatusResponse{}
-	mi := &file_repl_v1_admin_proto_msgTypes[7]
+	mi := &file_repl_v1_admin_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -761,7 +983,7 @@ func (x *GetManifestStatusResponse) String() string {
 func (*GetManifestStatusResponse) ProtoMessage() {}
 
 func (x *GetManifestStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_repl_v1_admin_proto_msgTypes[7]
+	mi := &file_repl_v1_admin_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -774,7 +996,7 @@ func (x *GetManifestStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetManifestStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetManifestStatusResponse) Descriptor() ([]byte, []int) {
-	return file_repl_v1_admin_proto_rawDescGZIP(), []int{7}
+	return file_repl_v1_admin_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *GetManifestStatusResponse) GetNodeId() string {
@@ -822,13 +1044,14 @@ type ManifestOperation struct {
 	FailedShardId string                 `protobuf:"bytes,6,opt,name=failed_shard_id,json=failedShardId,proto3" json:"failed_shard_id,omitempty"`
 	FailedNodeId  string                 `protobuf:"bytes,7,opt,name=failed_node_id,json=failedNodeId,proto3" json:"failed_node_id,omitempty"`
 	Error         string                 `protobuf:"bytes,8,opt,name=error,proto3" json:"error,omitempty"`
+	ShardJoins    map[string]JoinPhase   `protobuf:"bytes,9,rep,name=shard_joins,json=shardJoins,proto3" json:"shard_joins,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value,enum=repl.v1.JoinPhase"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ManifestOperation) Reset() {
 	*x = ManifestOperation{}
-	mi := &file_repl_v1_admin_proto_msgTypes[8]
+	mi := &file_repl_v1_admin_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -840,7 +1063,7 @@ func (x *ManifestOperation) String() string {
 func (*ManifestOperation) ProtoMessage() {}
 
 func (x *ManifestOperation) ProtoReflect() protoreflect.Message {
-	mi := &file_repl_v1_admin_proto_msgTypes[8]
+	mi := &file_repl_v1_admin_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -853,7 +1076,7 @@ func (x *ManifestOperation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ManifestOperation.ProtoReflect.Descriptor instead.
 func (*ManifestOperation) Descriptor() ([]byte, []int) {
-	return file_repl_v1_admin_proto_rawDescGZIP(), []int{8}
+	return file_repl_v1_admin_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *ManifestOperation) GetRevision() string {
@@ -912,6 +1135,13 @@ func (x *ManifestOperation) GetError() string {
 	return ""
 }
 
+func (x *ManifestOperation) GetShardJoins() map[string]JoinPhase {
+	if x != nil {
+		return x.ShardJoins
+	}
+	return nil
+}
+
 type ManifestReplicaStatus struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	ShardId        string                 `protobuf:"bytes,1,opt,name=shard_id,json=shardId,proto3" json:"shard_id,omitempty"`
@@ -927,14 +1157,16 @@ type ManifestReplicaStatus struct {
 	Term           uint64                 `protobuf:"varint,11,opt,name=term,proto3" json:"term,omitempty"`
 	LeaderId       string                 `protobuf:"bytes,12,opt,name=leader_id,json=leaderId,proto3" json:"leader_id,omitempty"`
 	// True on a running leader with recent acknowledgments from a majority.
-	HasQuorum     bool `protobuf:"varint,13,opt,name=has_quorum,json=hasQuorum,proto3" json:"has_quorum,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	HasQuorum       bool     `protobuf:"varint,13,opt,name=has_quorum,json=hasQuorum,proto3" json:"has_quorum,omitempty"`
+	CommittedVoters []string `protobuf:"bytes,14,rep,name=committed_voters,json=committedVoters,proto3" json:"committed_voters,omitempty"`
+	Joint           bool     `protobuf:"varint,15,opt,name=joint,proto3" json:"joint,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *ManifestReplicaStatus) Reset() {
 	*x = ManifestReplicaStatus{}
-	mi := &file_repl_v1_admin_proto_msgTypes[9]
+	mi := &file_repl_v1_admin_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -946,7 +1178,7 @@ func (x *ManifestReplicaStatus) String() string {
 func (*ManifestReplicaStatus) ProtoMessage() {}
 
 func (x *ManifestReplicaStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_repl_v1_admin_proto_msgTypes[9]
+	mi := &file_repl_v1_admin_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -959,7 +1191,7 @@ func (x *ManifestReplicaStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ManifestReplicaStatus.ProtoReflect.Descriptor instead.
 func (*ManifestReplicaStatus) Descriptor() ([]byte, []int) {
-	return file_repl_v1_admin_proto_rawDescGZIP(), []int{9}
+	return file_repl_v1_admin_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ManifestReplicaStatus) GetShardId() string {
@@ -1053,6 +1285,20 @@ func (x *ManifestReplicaStatus) GetHasQuorum() bool {
 	return false
 }
 
+func (x *ManifestReplicaStatus) GetCommittedVoters() []string {
+	if x != nil {
+		return x.CommittedVoters
+	}
+	return nil
+}
+
+func (x *ManifestReplicaStatus) GetJoint() bool {
+	if x != nil {
+		return x.Joint
+	}
+	return false
+}
+
 type ReplaceEngineRequest struct {
 	state                  protoimpl.MessageState `protogen:"open.v1"`
 	ClusterId              string                 `protobuf:"bytes,1,opt,name=cluster_id,json=clusterId,proto3" json:"cluster_id,omitempty"`
@@ -1073,7 +1319,7 @@ type ReplaceEngineRequest struct {
 
 func (x *ReplaceEngineRequest) Reset() {
 	*x = ReplaceEngineRequest{}
-	mi := &file_repl_v1_admin_proto_msgTypes[10]
+	mi := &file_repl_v1_admin_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1085,7 +1331,7 @@ func (x *ReplaceEngineRequest) String() string {
 func (*ReplaceEngineRequest) ProtoMessage() {}
 
 func (x *ReplaceEngineRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_repl_v1_admin_proto_msgTypes[10]
+	mi := &file_repl_v1_admin_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1098,7 +1344,7 @@ func (x *ReplaceEngineRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReplaceEngineRequest.ProtoReflect.Descriptor instead.
 func (*ReplaceEngineRequest) Descriptor() ([]byte, []int) {
-	return file_repl_v1_admin_proto_rawDescGZIP(), []int{10}
+	return file_repl_v1_admin_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ReplaceEngineRequest) GetClusterId() string {
@@ -1193,7 +1439,7 @@ type ReplaceEngineResponse struct {
 
 func (x *ReplaceEngineResponse) Reset() {
 	*x = ReplaceEngineResponse{}
-	mi := &file_repl_v1_admin_proto_msgTypes[11]
+	mi := &file_repl_v1_admin_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1205,7 +1451,7 @@ func (x *ReplaceEngineResponse) String() string {
 func (*ReplaceEngineResponse) ProtoMessage() {}
 
 func (x *ReplaceEngineResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_repl_v1_admin_proto_msgTypes[11]
+	mi := &file_repl_v1_admin_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1218,7 +1464,7 @@ func (x *ReplaceEngineResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReplaceEngineResponse.ProtoReflect.Descriptor instead.
 func (*ReplaceEngineResponse) Descriptor() ([]byte, []int) {
-	return file_repl_v1_admin_proto_rawDescGZIP(), []int{11}
+	return file_repl_v1_admin_proto_rawDescGZIP(), []int{14}
 }
 
 type TransferShardLeadershipRequest struct {
@@ -1234,7 +1480,7 @@ type TransferShardLeadershipRequest struct {
 
 func (x *TransferShardLeadershipRequest) Reset() {
 	*x = TransferShardLeadershipRequest{}
-	mi := &file_repl_v1_admin_proto_msgTypes[12]
+	mi := &file_repl_v1_admin_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1246,7 +1492,7 @@ func (x *TransferShardLeadershipRequest) String() string {
 func (*TransferShardLeadershipRequest) ProtoMessage() {}
 
 func (x *TransferShardLeadershipRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_repl_v1_admin_proto_msgTypes[12]
+	mi := &file_repl_v1_admin_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1259,7 +1505,7 @@ func (x *TransferShardLeadershipRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TransferShardLeadershipRequest.ProtoReflect.Descriptor instead.
 func (*TransferShardLeadershipRequest) Descriptor() ([]byte, []int) {
-	return file_repl_v1_admin_proto_rawDescGZIP(), []int{12}
+	return file_repl_v1_admin_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *TransferShardLeadershipRequest) GetClusterId() string {
@@ -1305,7 +1551,7 @@ type TransferShardLeadershipResponse struct {
 
 func (x *TransferShardLeadershipResponse) Reset() {
 	*x = TransferShardLeadershipResponse{}
-	mi := &file_repl_v1_admin_proto_msgTypes[13]
+	mi := &file_repl_v1_admin_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1317,7 +1563,7 @@ func (x *TransferShardLeadershipResponse) String() string {
 func (*TransferShardLeadershipResponse) ProtoMessage() {}
 
 func (x *TransferShardLeadershipResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_repl_v1_admin_proto_msgTypes[13]
+	mi := &file_repl_v1_admin_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1330,7 +1576,7 @@ func (x *TransferShardLeadershipResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TransferShardLeadershipResponse.ProtoReflect.Descriptor instead.
 func (*TransferShardLeadershipResponse) Descriptor() ([]byte, []int) {
-	return file_repl_v1_admin_proto_rawDescGZIP(), []int{13}
+	return file_repl_v1_admin_proto_rawDescGZIP(), []int{16}
 }
 
 type ReadLogsRequest struct {
@@ -1349,7 +1595,7 @@ type ReadLogsRequest struct {
 
 func (x *ReadLogsRequest) Reset() {
 	*x = ReadLogsRequest{}
-	mi := &file_repl_v1_admin_proto_msgTypes[14]
+	mi := &file_repl_v1_admin_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1361,7 +1607,7 @@ func (x *ReadLogsRequest) String() string {
 func (*ReadLogsRequest) ProtoMessage() {}
 
 func (x *ReadLogsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_repl_v1_admin_proto_msgTypes[14]
+	mi := &file_repl_v1_admin_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1374,7 +1620,7 @@ func (x *ReadLogsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadLogsRequest.ProtoReflect.Descriptor instead.
 func (*ReadLogsRequest) Descriptor() ([]byte, []int) {
-	return file_repl_v1_admin_proto_rawDescGZIP(), []int{14}
+	return file_repl_v1_admin_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *ReadLogsRequest) GetComponent() LogComponent {
@@ -1421,7 +1667,7 @@ type ReadLogsResponse struct {
 
 func (x *ReadLogsResponse) Reset() {
 	*x = ReadLogsResponse{}
-	mi := &file_repl_v1_admin_proto_msgTypes[15]
+	mi := &file_repl_v1_admin_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1433,7 +1679,7 @@ func (x *ReadLogsResponse) String() string {
 func (*ReadLogsResponse) ProtoMessage() {}
 
 func (x *ReadLogsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_repl_v1_admin_proto_msgTypes[15]
+	mi := &file_repl_v1_admin_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1446,7 +1692,7 @@ func (x *ReadLogsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadLogsResponse.ProtoReflect.Descriptor instead.
 func (*ReadLogsResponse) Descriptor() ([]byte, []int) {
-	return file_repl_v1_admin_proto_rawDescGZIP(), []int{15}
+	return file_repl_v1_admin_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ReadLogsResponse) GetData() []byte {
@@ -1511,7 +1757,27 @@ const file_repl_v1_admin_proto_rawDesc = "" +
 	"\rcatchup_index\x18\x04 \x01(\x04R\fcatchupIndex\x12%\n" +
 	"\x0ecatchup_offset\x18\x05 \x01(\x04R\rcatchupOffset\x12\x1b\n" +
 	"\tleader_id\x18\x06 \x01(\tR\bleaderId\x12\x16\n" +
-	"\x06reason\x18\a \x01(\tR\x06reason\"\xdd\x01\n" +
+	"\x06reason\x18\a \x01(\tR\x06reason\"\x99\x02\n" +
+	"\x15GetJoinStatusResponse\x12!\n" +
+	"\foperation_id\x18\x01 \x01(\tR\voperationId\x12(\n" +
+	"\x05phase\x18\x02 \x01(\x0e2\x12.repl.v1.JoinPhaseR\x05phase\x122\n" +
+	"\x06target\x18\x03 \x01(\v2\x1a.repl.v1.JoinReplicaStatusR\x06target\x12#\n" +
+	"\rcatchup_index\x18\x04 \x01(\x04R\fcatchupIndex\x12%\n" +
+	"\x0ecatchup_offset\x18\x05 \x01(\x04R\rcatchupOffset\x12\x1b\n" +
+	"\tleader_id\x18\x06 \x01(\tR\bleaderId\x12\x16\n" +
+	"\x06reason\x18\a \x01(\tR\x06reason\"b\n" +
+	"\x16PreviewManifestRequest\x12\x1d\n" +
+	"\n" +
+	"cluster_id\x18\x01 \x01(\tR\tclusterId\x12)\n" +
+	"\x10desired_manifest\x18\x02 \x01(\fR\x0fdesiredManifest\"\xc7\x01\n" +
+	"\x17PreviewManifestResponse\x12\x17\n" +
+	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12)\n" +
+	"\x10current_revision\x18\x02 \x01(\tR\x0fcurrentRevision\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x03 \x01(\x04R\n" +
+	"generation\x12\x12\n" +
+	"\x04diff\x18\x04 \x01(\tR\x04diff\x124\n" +
+	"\apending\x18\x05 \x01(\v2\x1a.repl.v1.ManifestOperationR\apending\"\xdd\x01\n" +
 	"\x14ApplyManifestRequest\x12\x1d\n" +
 	"\n" +
 	"cluster_id\x18\x01 \x01(\tR\tclusterId\x12+\n" +
@@ -1531,7 +1797,7 @@ const file_repl_v1_admin_proto_rawDesc = "" +
 	"\x11topology_revision\x18\x02 \x01(\tR\x10topologyRevision\x12)\n" +
 	"\x10current_revision\x18\x03 \x01(\tR\x0fcurrentRevision\x128\n" +
 	"\toperation\x18\x04 \x01(\v2\x1a.repl.v1.ManifestOperationR\toperation\x12:\n" +
-	"\breplicas\x18\x05 \x03(\v2\x1e.repl.v1.ManifestReplicaStatusR\breplicas\"\x9e\x02\n" +
+	"\breplicas\x18\x05 \x03(\v2\x1e.repl.v1.ManifestReplicaStatusR\breplicas\"\xbe\x03\n" +
 	"\x11ManifestOperation\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\tR\brevision\x12\x1e\n" +
 	"\n" +
@@ -1542,7 +1808,12 @@ const file_repl_v1_admin_proto_rawDesc = "" +
 	"\x05total\x18\x05 \x01(\rR\x05total\x12&\n" +
 	"\x0ffailed_shard_id\x18\x06 \x01(\tR\rfailedShardId\x12$\n" +
 	"\x0efailed_node_id\x18\a \x01(\tR\ffailedNodeId\x12\x14\n" +
-	"\x05error\x18\b \x01(\tR\x05error\"\x9b\x03\n" +
+	"\x05error\x18\b \x01(\tR\x05error\x12K\n" +
+	"\vshard_joins\x18\t \x03(\v2*.repl.v1.ManifestOperation.ShardJoinsEntryR\n" +
+	"shardJoins\x1aQ\n" +
+	"\x0fShardJoinsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12(\n" +
+	"\x05value\x18\x02 \x01(\x0e2\x12.repl.v1.JoinPhaseR\x05value:\x028\x01\"\xdc\x03\n" +
 	"\x15ManifestReplicaStatus\x12\x19\n" +
 	"\bshard_id\x18\x01 \x01(\tR\ashardId\x12\x1b\n" +
 	"\tcolumn_id\x18\x02 \x01(\tR\bcolumnId\x12'\n" +
@@ -1560,7 +1831,9 @@ const file_repl_v1_admin_proto_rawDesc = "" +
 	"\x04term\x18\v \x01(\x04R\x04term\x12\x1b\n" +
 	"\tleader_id\x18\f \x01(\tR\bleaderId\x12\x1d\n" +
 	"\n" +
-	"has_quorum\x18\r \x01(\bR\thasQuorum\"\xd7\x03\n" +
+	"has_quorum\x18\r \x01(\bR\thasQuorum\x12)\n" +
+	"\x10committed_voters\x18\x0e \x03(\tR\x0fcommittedVoters\x12\x14\n" +
+	"\x05joint\x18\x0f \x01(\bR\x05joint\"\xd7\x03\n" +
 	"\x14ReplaceEngineRequest\x12\x1d\n" +
 	"\n" +
 	"cluster_id\x18\x01 \x01(\tR\tclusterId\x12\x17\n" +
@@ -1614,15 +1887,16 @@ const file_repl_v1_admin_proto_rawDesc = "" +
 	"\fLogComponent\x12\x1d\n" +
 	"\x19LOG_COMPONENT_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12LOG_COMPONENT_REPL\x10\x01\x12\x1b\n" +
-	"\x17LOG_COMPONENT_KV_ENGINE\x10\x022\xcd\x04\n" +
+	"\x17LOG_COMPONENT_KV_ENGINE\x10\x022\xa7\x05\n" +
 	"\x10ReplAdminService\x12?\n" +
-	"\bReadLogs\x12\x18.repl.v1.ReadLogsRequest\x1a\x19.repl.v1.ReadLogsResponse\x12N\n" +
+	"\bReadLogs\x12\x18.repl.v1.ReadLogsRequest\x1a\x19.repl.v1.ReadLogsResponse\x12T\n" +
+	"\x0fPreviewManifest\x12\x1f.repl.v1.PreviewManifestRequest\x1a .repl.v1.PreviewManifestResponse\x12N\n" +
 	"\rApplyManifest\x12\x1d.repl.v1.ApplyManifestRequest\x1a\x1e.repl.v1.ApplyManifestResponse\x12Z\n" +
 	"\x11GetManifestStatus\x12!.repl.v1.GetManifestStatusRequest\x1a\".repl.v1.GetManifestStatusResponse\x12N\n" +
 	"\rReplaceEngine\x12\x1d.repl.v1.ReplaceEngineRequest\x1a\x1e.repl.v1.ReplaceEngineResponse\x12l\n" +
 	"\x17TransferShardLeadership\x12'.repl.v1.TransferShardLeadershipRequest\x1a(.repl.v1.TransferShardLeadershipResponse\x12B\n" +
-	"\tJoinShard\x12\x19.repl.v1.JoinShardRequest\x1a\x1a.repl.v1.JoinShardResponse\x12J\n" +
-	"\rGetJoinStatus\x12\x1d.repl.v1.GetJoinStatusRequest\x1a\x1a.repl.v1.JoinShardResponseBGZEgithub.com/kirillidk/distributed-kv-storage/api/gen/go/repl/v1;replv1b\x06proto3"
+	"\tJoinShard\x12\x19.repl.v1.JoinShardRequest\x1a\x1a.repl.v1.JoinShardResponse\x12N\n" +
+	"\rGetJoinStatus\x12\x1d.repl.v1.GetJoinStatusRequest\x1a\x1e.repl.v1.GetJoinStatusResponseBGZEgithub.com/kirillidk/distributed-kv-storage/api/gen/go/repl/v1;replv1b\x06proto3"
 
 var (
 	file_repl_v1_admin_proto_rawDescOnce sync.Once
@@ -1637,7 +1911,7 @@ func file_repl_v1_admin_proto_rawDescGZIP() []byte {
 }
 
 var file_repl_v1_admin_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_repl_v1_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
+var file_repl_v1_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
 var file_repl_v1_admin_proto_goTypes = []any{
 	(JoinPhase)(0),                          // 0: repl.v1.JoinPhase
 	(ManifestOperationPhase)(0),             // 1: repl.v1.ManifestOperationPhase
@@ -1646,46 +1920,57 @@ var file_repl_v1_admin_proto_goTypes = []any{
 	(*GetJoinStatusRequest)(nil),            // 4: repl.v1.GetJoinStatusRequest
 	(*JoinReplicaStatus)(nil),               // 5: repl.v1.JoinReplicaStatus
 	(*JoinShardResponse)(nil),               // 6: repl.v1.JoinShardResponse
-	(*ApplyManifestRequest)(nil),            // 7: repl.v1.ApplyManifestRequest
-	(*ApplyManifestResponse)(nil),           // 8: repl.v1.ApplyManifestResponse
-	(*GetManifestStatusRequest)(nil),        // 9: repl.v1.GetManifestStatusRequest
-	(*GetManifestStatusResponse)(nil),       // 10: repl.v1.GetManifestStatusResponse
-	(*ManifestOperation)(nil),               // 11: repl.v1.ManifestOperation
-	(*ManifestReplicaStatus)(nil),           // 12: repl.v1.ManifestReplicaStatus
-	(*ReplaceEngineRequest)(nil),            // 13: repl.v1.ReplaceEngineRequest
-	(*ReplaceEngineResponse)(nil),           // 14: repl.v1.ReplaceEngineResponse
-	(*TransferShardLeadershipRequest)(nil),  // 15: repl.v1.TransferShardLeadershipRequest
-	(*TransferShardLeadershipResponse)(nil), // 16: repl.v1.TransferShardLeadershipResponse
-	(*ReadLogsRequest)(nil),                 // 17: repl.v1.ReadLogsRequest
-	(*ReadLogsResponse)(nil),                // 18: repl.v1.ReadLogsResponse
+	(*GetJoinStatusResponse)(nil),           // 7: repl.v1.GetJoinStatusResponse
+	(*PreviewManifestRequest)(nil),          // 8: repl.v1.PreviewManifestRequest
+	(*PreviewManifestResponse)(nil),         // 9: repl.v1.PreviewManifestResponse
+	(*ApplyManifestRequest)(nil),            // 10: repl.v1.ApplyManifestRequest
+	(*ApplyManifestResponse)(nil),           // 11: repl.v1.ApplyManifestResponse
+	(*GetManifestStatusRequest)(nil),        // 12: repl.v1.GetManifestStatusRequest
+	(*GetManifestStatusResponse)(nil),       // 13: repl.v1.GetManifestStatusResponse
+	(*ManifestOperation)(nil),               // 14: repl.v1.ManifestOperation
+	(*ManifestReplicaStatus)(nil),           // 15: repl.v1.ManifestReplicaStatus
+	(*ReplaceEngineRequest)(nil),            // 16: repl.v1.ReplaceEngineRequest
+	(*ReplaceEngineResponse)(nil),           // 17: repl.v1.ReplaceEngineResponse
+	(*TransferShardLeadershipRequest)(nil),  // 18: repl.v1.TransferShardLeadershipRequest
+	(*TransferShardLeadershipResponse)(nil), // 19: repl.v1.TransferShardLeadershipResponse
+	(*ReadLogsRequest)(nil),                 // 20: repl.v1.ReadLogsRequest
+	(*ReadLogsResponse)(nil),                // 21: repl.v1.ReadLogsResponse
+	nil,                                     // 22: repl.v1.ManifestOperation.ShardJoinsEntry
 }
 var file_repl_v1_admin_proto_depIdxs = []int32{
 	0,  // 0: repl.v1.JoinShardResponse.phase:type_name -> repl.v1.JoinPhase
 	5,  // 1: repl.v1.JoinShardResponse.target:type_name -> repl.v1.JoinReplicaStatus
-	11, // 2: repl.v1.ApplyManifestResponse.operation:type_name -> repl.v1.ManifestOperation
-	11, // 3: repl.v1.GetManifestStatusResponse.operation:type_name -> repl.v1.ManifestOperation
-	12, // 4: repl.v1.GetManifestStatusResponse.replicas:type_name -> repl.v1.ManifestReplicaStatus
-	1,  // 5: repl.v1.ManifestOperation.phase:type_name -> repl.v1.ManifestOperationPhase
-	2,  // 6: repl.v1.ReadLogsRequest.component:type_name -> repl.v1.LogComponent
-	17, // 7: repl.v1.ReplAdminService.ReadLogs:input_type -> repl.v1.ReadLogsRequest
-	7,  // 8: repl.v1.ReplAdminService.ApplyManifest:input_type -> repl.v1.ApplyManifestRequest
-	9,  // 9: repl.v1.ReplAdminService.GetManifestStatus:input_type -> repl.v1.GetManifestStatusRequest
-	13, // 10: repl.v1.ReplAdminService.ReplaceEngine:input_type -> repl.v1.ReplaceEngineRequest
-	15, // 11: repl.v1.ReplAdminService.TransferShardLeadership:input_type -> repl.v1.TransferShardLeadershipRequest
-	3,  // 12: repl.v1.ReplAdminService.JoinShard:input_type -> repl.v1.JoinShardRequest
-	4,  // 13: repl.v1.ReplAdminService.GetJoinStatus:input_type -> repl.v1.GetJoinStatusRequest
-	18, // 14: repl.v1.ReplAdminService.ReadLogs:output_type -> repl.v1.ReadLogsResponse
-	8,  // 15: repl.v1.ReplAdminService.ApplyManifest:output_type -> repl.v1.ApplyManifestResponse
-	10, // 16: repl.v1.ReplAdminService.GetManifestStatus:output_type -> repl.v1.GetManifestStatusResponse
-	14, // 17: repl.v1.ReplAdminService.ReplaceEngine:output_type -> repl.v1.ReplaceEngineResponse
-	16, // 18: repl.v1.ReplAdminService.TransferShardLeadership:output_type -> repl.v1.TransferShardLeadershipResponse
-	6,  // 19: repl.v1.ReplAdminService.JoinShard:output_type -> repl.v1.JoinShardResponse
-	6,  // 20: repl.v1.ReplAdminService.GetJoinStatus:output_type -> repl.v1.JoinShardResponse
-	14, // [14:21] is the sub-list for method output_type
-	7,  // [7:14] is the sub-list for method input_type
-	7,  // [7:7] is the sub-list for extension type_name
-	7,  // [7:7] is the sub-list for extension extendee
-	0,  // [0:7] is the sub-list for field type_name
+	0,  // 2: repl.v1.GetJoinStatusResponse.phase:type_name -> repl.v1.JoinPhase
+	5,  // 3: repl.v1.GetJoinStatusResponse.target:type_name -> repl.v1.JoinReplicaStatus
+	14, // 4: repl.v1.PreviewManifestResponse.pending:type_name -> repl.v1.ManifestOperation
+	14, // 5: repl.v1.ApplyManifestResponse.operation:type_name -> repl.v1.ManifestOperation
+	14, // 6: repl.v1.GetManifestStatusResponse.operation:type_name -> repl.v1.ManifestOperation
+	15, // 7: repl.v1.GetManifestStatusResponse.replicas:type_name -> repl.v1.ManifestReplicaStatus
+	1,  // 8: repl.v1.ManifestOperation.phase:type_name -> repl.v1.ManifestOperationPhase
+	22, // 9: repl.v1.ManifestOperation.shard_joins:type_name -> repl.v1.ManifestOperation.ShardJoinsEntry
+	2,  // 10: repl.v1.ReadLogsRequest.component:type_name -> repl.v1.LogComponent
+	0,  // 11: repl.v1.ManifestOperation.ShardJoinsEntry.value:type_name -> repl.v1.JoinPhase
+	20, // 12: repl.v1.ReplAdminService.ReadLogs:input_type -> repl.v1.ReadLogsRequest
+	8,  // 13: repl.v1.ReplAdminService.PreviewManifest:input_type -> repl.v1.PreviewManifestRequest
+	10, // 14: repl.v1.ReplAdminService.ApplyManifest:input_type -> repl.v1.ApplyManifestRequest
+	12, // 15: repl.v1.ReplAdminService.GetManifestStatus:input_type -> repl.v1.GetManifestStatusRequest
+	16, // 16: repl.v1.ReplAdminService.ReplaceEngine:input_type -> repl.v1.ReplaceEngineRequest
+	18, // 17: repl.v1.ReplAdminService.TransferShardLeadership:input_type -> repl.v1.TransferShardLeadershipRequest
+	3,  // 18: repl.v1.ReplAdminService.JoinShard:input_type -> repl.v1.JoinShardRequest
+	4,  // 19: repl.v1.ReplAdminService.GetJoinStatus:input_type -> repl.v1.GetJoinStatusRequest
+	21, // 20: repl.v1.ReplAdminService.ReadLogs:output_type -> repl.v1.ReadLogsResponse
+	9,  // 21: repl.v1.ReplAdminService.PreviewManifest:output_type -> repl.v1.PreviewManifestResponse
+	11, // 22: repl.v1.ReplAdminService.ApplyManifest:output_type -> repl.v1.ApplyManifestResponse
+	13, // 23: repl.v1.ReplAdminService.GetManifestStatus:output_type -> repl.v1.GetManifestStatusResponse
+	17, // 24: repl.v1.ReplAdminService.ReplaceEngine:output_type -> repl.v1.ReplaceEngineResponse
+	19, // 25: repl.v1.ReplAdminService.TransferShardLeadership:output_type -> repl.v1.TransferShardLeadershipResponse
+	6,  // 26: repl.v1.ReplAdminService.JoinShard:output_type -> repl.v1.JoinShardResponse
+	7,  // 27: repl.v1.ReplAdminService.GetJoinStatus:output_type -> repl.v1.GetJoinStatusResponse
+	20, // [20:28] is the sub-list for method output_type
+	12, // [12:20] is the sub-list for method input_type
+	12, // [12:12] is the sub-list for extension type_name
+	12, // [12:12] is the sub-list for extension extendee
+	0,  // [0:12] is the sub-list for field type_name
 }
 
 func init() { file_repl_v1_admin_proto_init() }
@@ -1699,7 +1984,7 @@ func file_repl_v1_admin_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_repl_v1_admin_proto_rawDesc), len(file_repl_v1_admin_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   16,
+			NumMessages:   20,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -12,13 +12,14 @@ import (
 	"time"
 
 	"github.com/chzyer/readline"
+	"github.com/kirillidk/distributed-kv-storage/api/manifestauth"
 	"github.com/kirillidk/distributed-kv-storage/internal/deploy"
 	"github.com/kirillidk/distributed-kv-storage/internal/deploy/docker"
 	"github.com/kirillidk/distributed-kv-storage/internal/manifest"
 )
 
-const manifestUsage = "usage: kvctl manifest validate|expand|plan|apply -f PATH"
-const clusterUsage = "usage: kvctl cluster render|up -f PATH, list, or status|logs|down|destroy ID"
+const manifestUsage = "usage: kvctl manifest validate|expand -f PATH"
+const clusterUsage = "usage: kvctl cluster render -f PATH, list, or status|logs|destroy ID"
 
 func group(args []string, usage string, out io.Writer) (string, error) {
 	if len(args) == 0 {
@@ -31,57 +32,27 @@ func group(args []string, usage string, out io.Writer) (string, error) {
 	return args[0], nil
 }
 
-func runManifest(ctx context.Context, args []string, out, diag io.Writer) error {
+func runManifest(args []string, out, diag io.Writer) error {
 	action, err := group(args, manifestUsage, out)
 	if err != nil {
 		return err
 	}
-	switch action {
-	case "validate", "expand", "plan", "apply":
-	default:
+	if action != "validate" && action != "expand" {
 		return fmt.Errorf("unknown manifest command %q", action)
 	}
 	flags := flagsFor("kvctl manifest "+action, diag)
 	path := flags.String("f", "", "manifest path")
-	var id string
-	var batch uint
-	var timeout time.Duration
-	if action == "plan" || action == "apply" {
-		flags.StringVar(&id, "cluster", "", "cluster ID (defaults to cluster_id in the manifest)")
-		flags.UintVar(&batch, "batch-size", 0, "maximum distinct shards per batch (default 4, maximum 16)")
-		flags.DurationVar(&timeout, "timeout", 10*time.Minute, "operation timeout")
-	}
 	if err := parseFlags(flags, args[1:], "usage: kvctl manifest "+action+" -f PATH", out); err != nil {
 		return err
 	}
-	if flags.NArg() == 1 && id == "" && (action == "plan" || action == "apply") {
-		id = flags.Arg(0)
-	} else if flags.NArg() != 0 {
-		return errors.New("unexpected manifest arguments")
-	}
-	if *path == "" {
-		return errors.New("-f PATH is required")
-	}
-	if batch > 16 || (action == "plan" || action == "apply") && timeout <= 0 {
-		return errors.New("batch-size must be at most 16 and timeout must be positive")
+	if *path == "" || flags.NArg() != 0 {
+		return errors.New("exactly one -f PATH is required")
 	}
 	m, err := manifest.Load(*path)
 	if err != nil {
 		return err
 	}
-	if id != "" && m.ClusterID != id {
-		return fmt.Errorf("manifest cluster_id %q differs from %q", m.ClusterID, id)
-	}
-	switch action {
-	case "validate":
-		replicas := 0
-		for _, shard := range m.Shards {
-			replicas += len(shard.Replicas)
-		}
-		_, err := fmt.Fprintf(out, "cluster_id=%s nodes=%d shards=%d replicas=%d revision=%s\n",
-			m.ClusterID, len(m.Nodes), len(m.Shards), replicas, m.Revision())
-		return err
-	case "expand":
+	if action == "expand" {
 		data, err := m.ExpandedYAML()
 		if err != nil {
 			return err
@@ -89,16 +60,82 @@ func runManifest(ctx context.Context, args []string, out, diag io.Writer) error 
 		_, err = out.Write(data)
 		return err
 	}
+	replicas := 0
+	for _, shard := range m.Shards {
+		replicas += len(shard.Replicas)
+	}
+	_, err = fmt.Fprintf(out, "cluster_id=%s nodes=%d shards=%d replicas=%d revision=%s\n", m.ClusterID, len(m.Nodes), len(m.Shards), replicas, m.Revision())
+	return err
+}
+
+// Used by the owning deployment inside the coordinator's network.
+func runApprovedApply(ctx context.Context, args []string, in io.Reader, out, diag io.Writer) error {
+	flags := flagsFor("kvctl internal apply", diag)
+	path := flags.String("f", "", "")
+	timeout := flags.Duration("timeout", 10*time.Minute, "")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	approval := os.Getenv(docker.ApprovalEnv)
+	if *path == "" || (*path == docker.Pending && approval == "") || flags.NArg() != 0 || *timeout <= 0 {
+		return errors.New("internal apply requires a manifest and an approved revision")
+	}
+	m, err := manifest.Load(*path)
+	if err != nil {
+		return err
+	}
+	node, err := m.FindNode(m.Coordinator())
+	if err != nil {
+		return err
+	}
+	wait, cancel := context.WithTimeout(ctx, *timeout)
+	defer cancel()
+	return applyDirect(wait, m, node, os.Getenv(manifestauth.TokenEnv), approval, in, out)
+}
+
+func runTopLevelUp(ctx context.Context, args []string, out, diag io.Writer) error {
+	return runClusterSetup(ctx, "up", args, out, diag)
+}
+
+func runTopLevelApply(ctx context.Context, args []string, stdin *os.File, out, diag io.Writer) error {
+	flags := flagsFor("kvctl apply", diag)
+	path := flags.String("f", "", "manifest path")
+	timeout := flags.Duration("timeout", 10*time.Minute, "operation timeout")
+	if err := parseFlags(flags, args, "usage: kvctl apply -f PATH", out); err != nil {
+		return err
+	}
+	if *path == "" || flags.NArg() != 0 {
+		return errors.New("usage: kvctl apply -f PATH")
+	}
+	if *timeout <= 0 {
+		return errors.New("timeout must be positive")
+	}
+	m, err := manifest.Load(*path)
+	if err != nil {
+		return err
+	}
 	store, err := deploy.NewStore()
 	if err != nil {
 		return err
 	}
-	if action == "plan" {
-		wait, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
-		return store.Plan(wait, m, out)
+	wait, cancel := context.WithTimeout(ctx, *timeout)
+	defer cancel()
+	return store.Apply(wait, m, *timeout, stdin, out, diag)
+}
+
+func runTopLevelDown(ctx context.Context, args []string, out, diag io.Writer) error {
+	flags := flagsFor("kvctl down", diag)
+	if err := parseFlags(flags, args, "usage: kvctl down ID", out); err != nil {
+		return err
 	}
-	return store.Apply(ctx, m, batch, timeout, out, diag)
+	if flags.NArg() != 1 {
+		return errors.New("usage: kvctl down ID")
+	}
+	store, err := deploy.NewStore()
+	if err != nil {
+		return err
+	}
+	return store.Down(ctx, flags.Arg(0), false, out, diag)
 }
 
 func runCluster(ctx context.Context, args []string, stdin *os.File, out, diag io.Writer) error {
@@ -106,7 +143,10 @@ func runCluster(ctx context.Context, args []string, stdin *os.File, out, diag io
 	if err != nil {
 		return err
 	}
-	if action == "render" || action == "up" {
+	if action == "up" || action == "down" {
+		return errors.New("use kvctl " + action + " directly")
+	}
+	if action == "render" {
 		return runClusterSetup(ctx, action, args[1:], out, diag)
 	}
 	flags := flagsFor("kvctl cluster "+action, diag)
@@ -115,7 +155,7 @@ func runCluster(ctx context.Context, args []string, stdin *os.File, out, diag io
 	var follow, yes bool
 	switch action {
 	case "list":
-	case "status", "logs", "down", "destroy":
+	case "status", "logs", "destroy":
 		syntax += " ID"
 		if len(args) > 1 && !strings.HasPrefix(args[1], "-") {
 			id, args = args[1], args[1:]
@@ -174,7 +214,11 @@ func runClusterSetup(ctx context.Context, action string, args []string, out, dia
 	if action == "up" {
 		flags.DurationVar(&timeout, "timeout", timeout, "deadline including image build and readiness")
 	}
-	if err := parseFlags(flags, args, "usage: kvctl cluster "+action+" -f PATH", out); err != nil {
+	command := "kvctl up"
+	if action == "render" {
+		command = "kvctl cluster render"
+	}
+	if err := parseFlags(flags, args, "usage: "+command+" -f PATH", out); err != nil {
 		return err
 	}
 	if *path == "" || flags.NArg() != 0 {
@@ -211,11 +255,11 @@ func runClusterSetup(ctx context.Context, action string, args []string, out, dia
 		_, err = out.Write(data)
 		return err
 	}
+	wait, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	store, err := deploy.NewStore()
 	if err != nil {
 		return err
 	}
-	wait, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 	return store.Up(wait, m, options, out, diag)
 }

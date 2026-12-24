@@ -33,12 +33,11 @@ type replicaRuntime struct {
 	manifestState        *manifestState
 	guardPath            string
 	setRaftHealth        func(bool)
-	learner              bool
 	initialVoters        []string
 	initialVotersByShard map[string][]string
 }
 
-func (r *replicaRuntime) open(peerConns map[string]*grpc.ClientConn) (err error) {
+func (r *replicaRuntime) open(peerConns map[string]*grpc.ClientConn, timing raftTiming) (err error) {
 	local := r.placement
 	if err := ensureDirectory(local.DataDir); err != nil {
 		return fmt.Errorf("create data directory: %w", err)
@@ -89,9 +88,9 @@ func (r *replicaRuntime) open(peerConns map[string]*grpc.ClientConn) (err error)
 		initialVoters = r.initialVotersByShard[local.Shard.ShardID]
 	}
 	if len(initialVoters) != 0 {
-		raft, err = newRaftNodeWithVoters(local.NodeID, peers, initialVoters, wal, statePath, defaultRaftTiming, r.logger)
+		raft, err = newRaftNodeWithVoters(local.NodeID, peers, initialVoters, wal, statePath, timing, r.logger)
 	} else {
-		raft, err = newRaftNode(local.NodeID, peers, wal, statePath, defaultRaftTiming, r.logger)
+		raft, err = newRaftNode(local.NodeID, peers, wal, statePath, timing, r.logger)
 	}
 	if err != nil {
 		return err
@@ -117,14 +116,14 @@ func (r *replicaRuntime) registerHealth(healthServer *health.Server, onlyReplica
 			state = healthpb.HealthCheckResponse_SERVING
 		}
 		healthServer.SetServingStatus(service+"/"+r.placement.Shard.ShardID, state)
-		if onlyReplica || (r.learner && r.raft.isVoter()) {
+		if onlyReplica {
 			healthServer.SetServingStatus(service, state)
 		}
 	}
 	var mu sync.Mutex
 	var engineReady, leaderReady bool
 	update := func() {
-		setHealth(replv1.ReplService_ServiceDesc.ServiceName, engineReady && (leaderReady || (r.learner && r.raft.isVoter())))
+		setHealth(replv1.ReplService_ServiceDesc.ServiceName, engineReady && leaderReady)
 	}
 	update()
 	r.raft.onLeaderChange = func(ready bool) {

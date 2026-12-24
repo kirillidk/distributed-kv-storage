@@ -428,6 +428,54 @@ func (w *WAL) append(term uint64, payload []byte, withTerm bool, kind raftv1.Log
 		}
 		offset += uint64(len(payload))
 	}
+	position, err := w.writeRecord(w.end, term, offset, payload, withTerm, kind)
+	if err != nil {
+		return 0, w.rollback(err)
+	}
+	if err := w.file.Sync(); err != nil {
+		return 0, w.rollback(err)
+	}
+	w.end = position
+	w.metaMu.Lock()
+	w.lastOffset = offset
+	w.records = addRecord(w.records, term, offset, position, kind, config)
+	w.metaMu.Unlock()
+	return offset, nil
+}
+
+// A follower may receive many data records in one AppendEntries. Flush the
+// entire matching suffix before exposing any of its indexes or replying.
+// Control records use appendRaft individually to retain their commit barriers.
+func (w *WAL) appendDataBatch(entries []*raftv1.LogEntry) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	offset, position, records := w.lastOffset, w.end, w.records
+	for _, entry := range entries {
+		if entry.Kind != entryData || len(entry.Payload) == 0 || uint64(len(entry.Payload)) >= uint64(walTermFlag) || uint64(len(entry.Payload)) > math.MaxUint64-offset {
+			return w.rollback(ErrOffset)
+		}
+		if len(records) > 0 && entry.Term < records[len(records)-1].term {
+			return w.rollback(ErrTerm)
+		}
+		offset += uint64(len(entry.Payload))
+		var err error
+		position, err = w.writeRecord(position, entry.Term, offset, entry.Payload, true, entryData)
+		if err != nil {
+			return w.rollback(err)
+		}
+		records = addRecord(records, entry.Term, offset, position, entryData, nil)
+	}
+	if err := w.file.Sync(); err != nil {
+		return w.rollback(err)
+	}
+	w.end = position
+	w.metaMu.Lock()
+	w.records, w.lastOffset = records, offset
+	w.metaMu.Unlock()
+	return nil
+}
+
+func (w *WAL) writeRecord(position int64, term, offset uint64, payload []byte, withTerm bool, kind raftv1.LogEntryKind) (int64, error) {
 	var headerBuffer [walControlHeaderSize]byte
 	header := headerBuffer[:walHeaderSize]
 	binary.BigEndian.PutUint32(header, uint32(len(payload)))
@@ -449,26 +497,17 @@ func (w *WAL) append(term uint64, payload []byte, withTerm bool, kind raftv1.Log
 	hash.Write(payload)
 	checksum := make([]byte, walChecksumSize)
 	binary.BigEndian.PutUint32(checksum, hash.Sum32())
-	position := w.end
 	for _, part := range [][]byte{header, payload, checksum} {
 		n, err := w.file.WriteAt(part, position)
 		if err == nil && n != len(part) {
 			err = io.ErrShortWrite
 		}
 		if err != nil {
-			return 0, w.rollback(err)
+			return 0, err
 		}
 		position += int64(n)
 	}
-	if err := w.file.Sync(); err != nil {
-		return 0, w.rollback(err)
-	}
-	w.end = position
-	w.metaMu.Lock()
-	w.lastOffset = offset
-	w.records = addRecord(w.records, term, offset, position, kind, config)
-	w.metaMu.Unlock()
-	return offset, nil
+	return position, nil
 }
 
 func (w *WAL) rollback(cause error) error {

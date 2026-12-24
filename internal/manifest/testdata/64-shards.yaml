@@ -1,5 +1,6 @@
 version: 1
 cluster_id: demo
+shard_count: 64
 engines_per_node: 10
 
 defaults:
@@ -12,18 +13,17 @@ defaults:
   data_dir: "/var/lib/repl/{node_id}/{shard_id}"
   log_dir: "/var/log/distributed-kv/{node_id}"
 
-engine_profiles:
+engine_builds:
   kv-stable:
     command: [kv-engine, --port, "{engine_port}"]
   kv-metrics:
     command: [kv-engine, --port, "{engine_port}", --metrics-listen, "{metrics_listen_addr}"]
 
-shard_sets:
-  - ids: {prefix: shard-, count: 64}
-    profile: kv-stable
-    columns:
-      a: {}
-      b:
-        replica_overrides:
-          shard-17: {profile: kv-metrics}
-      c: {}
+shards:
+  build: kv-stable
+  columns:
+    a: {}
+    b:
+      replica_overrides:
+        shard-17: {build: kv-metrics}
+    c: {}

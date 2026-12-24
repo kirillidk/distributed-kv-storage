@@ -27,7 +27,7 @@ func TestLoadManifest(t *testing.T) {
 	}
 	want := []Component{
 		{NodeID: "node-1", Type: TypeRepl, Address: "node-1:7001"},
-		{NodeID: "node-1", ShardID: "shard-a", Type: TypeKVEngine, Address: "node-1:8001"},
+		{NodeID: "node-1", ShardID: "shard-a", Type: TypeKVEngine, Address: "node-1:8001", MetricsAddress: "node-1:2112"},
 	}
 	for i := range want {
 		if cfg.Components[i] != want[i] {

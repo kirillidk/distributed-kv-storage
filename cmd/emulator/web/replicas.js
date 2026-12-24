@@ -94,9 +94,10 @@ const replicaTable = (() => {
       tr.hidden = (issuesOnly && !issue) || !search.includes(query);
       if (tr.hidden) return;
       shown++;
-      paint(label,quorum === false ? "off" : issue ? "waiting" : "normal",
-        quorum === null ? "Нет статуса Raft" : !quorum ? "Нет кворума" : election ? "Выборы" :
-        impaired ? "Есть отставание" : state.final_demo ? "Кворум есть" : "");
+      const summary = state.final_demo
+        ? "Готовы "+readyCount(s)+"/"+s.replicas.length+"\n"+quorumLabel(s,quorum)
+        : !quorum ? "Нет кворума" : election ? "Выборы" : impaired ? "Есть отставание" : "";
+      paint(label,quorum === false ? "off" : issue ? "waiting" : "normal",summary);
       cells.forEach((entry,k) => {
         if (!entry) return;
         const {node,pos,td,button} = entry;
@@ -106,12 +107,18 @@ const replicaTable = (() => {
         td.classList.toggle("continued",!!prev && !prev.tr.hidden && prev.cells[k]?.node === node);
         if (state.final_demo) {
           const reported = finalDashboard.get(s.id,node);
-          const updated = finalDashboard.change("changes",s.id,node);
-          const restarted = finalDashboard.change("restarts",s.id,node);
+          // The PID comparison is useful while a rollout is running. Once the
+          // generation is complete, the matrix returns to its normal state.
+          const rolloutActive = state.dashboard?.operation?.phase === "RUNNING";
+          const updated = rolloutActive && finalDashboard.change("changes",s.id,node);
+          const restarted = rolloutActive && finalDashboard.change("restarts",s.id,node);
           const label = finalDashboard.role(reported);
-          const status = state.nodes[node].running ? finalDashboard.readiness(reported) : "Остановлена";
-          const profile = reported?.profile || "—";
-          const title = label + " · " + profile;
+          const join = r.column === state.dashboard?.joining_column ? state.dashboard?.operation?.joins?.[s.id] : null;
+          const phase = {UNSPECIFIED:"Подготовка",LEARNER:"Подключение",CATCHING_UP:"Догоняет WAL",
+            JOINT:"Совместный состав",FINAL:"Фиксация состава",FAILED:"Ошибка"}[join];
+          const status = state.nodes[node].running ? phase || finalDashboard.readiness(reported) : "Остановлена";
+          const buildName = reported?.build || "—";
+          const title = reported && state.nodes[node].running ? label + " · " + buildName : state.nodes[node].name;
           if (button.firstChild.textContent !== title) button.firstChild.textContent = title;
           button.title = state.nodes[node].name;
           paint(button,!state.nodes[node].running ? "off" : !reported?.ready ? "waiting" :
@@ -154,13 +161,15 @@ const replicaTable = (() => {
     el("detail-title").textContent = "Шард "+s.id;
     const quorum = hasQuorum(s);
     el("detail-summary").textContent = !online ? "Нет соединения" :
-      (quorum === null ? "Нет статуса Raft" : quorum ? "Есть кворум" : "Нет кворума")+" · "+loadSummary(latest);
+      quorumLabel(s,quorum)+" · "+loadSummary(latest);
     s.replicas.forEach((other,i) => {
       const button = el("siblings").children[i];
-      if (state.final_demo) {
+      if (!state.nodes[other.node].running) {
+        paint(button,"off","Остановлена");
+      } else if (state.final_demo) {
         const reported = finalDashboard.get(s.id,other.node);
         paint(button,!reported?.ready ? "waiting" : reported.leader_id === reported.node_id ? "leader" : "ready",
-          finalDashboard.role(reported) + " · " + (reported?.profile || "—"));
+          finalDashboard.role(reported) + " · " + (reported?.build || "—"));
       } else {
         paint(button,...replicaStatus(other));
       }
@@ -181,7 +190,7 @@ const replicaTable = (() => {
     el("affected").textContent = "Действия с инстансом затронут все его шарды ("+affected.length+"): "+affected.join(", ");
     el("detail-info").replaceChildren(...fields.flatMap(([label,value]) => [element("dt",label),element("dd",value)]));
     el("detail-network").textContent = n.isolated ? "Вернуть в сеть" : "Изолировать узел";
-    el("detail-power").textContent = n.running ? "Остановить узел" : "Запустить узел";
+    el("detail-power").textContent = powerLabel(n,affected.length === 1);
     el("detail-power").className = n.running ? "danger" : "primary";
     el("detail-network").disabled = locked || state.direct_peers;
     el("detail-power").disabled = locked;
@@ -215,5 +224,13 @@ const replicaTable = (() => {
   document.addEventListener("fullscreenchange",() => {
     el("expand").textContent = document.fullscreenElement ? "Свернуть" : "На весь экран";
   });
-  return {render};
+  function reset() {
+    dialog.close();
+    rows.length = 0;
+    hosted.clear();
+    el("matrix").replaceChildren();
+    const head = el("column-head");
+    head.replaceChildren(head.firstElementChild);
+  }
+  return {render,reset};
 })();

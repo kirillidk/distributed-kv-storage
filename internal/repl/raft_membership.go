@@ -306,12 +306,6 @@ func (r *raftNode) closeDynamicPeers() error {
 	return err
 }
 
-func (r *raftNode) isVoter() bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return containsVoter(r.configuration, r.id)
-}
-
 // Capture admission and the replay boundary together. During joint consensus
 // only the old voters may serve clients, even if final is already appended.
 func (r *raftNode) recoveryBoundary() (index, offset uint64, admitted bool) {

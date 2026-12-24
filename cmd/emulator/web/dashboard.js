@@ -19,11 +19,14 @@ const finalDashboard = (() => {
     const view = state.dashboard, op = view?.operation;
     $("rollout").hidden = false;
     $("final-panels").hidden = false;
+    const adding = Object.keys(op?.joins || {}).length > 0;
+    const column = view?.joining_column?.toUpperCase();
+    const addition = column ? "Колонка "+column : "Добавление колонки";
     const rows = Object.values(view?.replicas || {}).flatMap(Object.values);
     const total = state.shards.reduce((n,s) => n+s.replicas.length,0);
     const ready = rows.filter(r => r.ready).length;
     const phases = {RUNNING:"Выполняется",COMPLETED:"Завершено",FAILED:"Ошибка"};
-    el("rollout-phase").textContent = !online || !view?.coordinator_ok ? "Координатор недоступен" : phases[op?.phase] || "Исходная конфигурация";
+    el("rollout-phase").textContent = !online || !view?.coordinator_ok ? "Координатор обновлений недоступен" : (adding ? addition+" · " : "") + (phases[op?.phase] || "Исходная конфигурация");
     el("rollout-phase").dataset.phase = view?.coordinator_ok ? op?.phase || "" : "unavailable";
     el("rollout-generation").textContent = "Поколение " + (view?.coordinator_ok ? number(op?.generation || "0") : "—");
     el("rollout-progress").textContent = (op ? "Применено " + op.completed + " из " + op.total + " · " : "") + "Готовы " + (rows.length ? ready : "—") + " из " + total;
@@ -69,7 +72,7 @@ const finalDashboard = (() => {
   function details(shard,node) {
     const r=get(shard,node), m=r?.metrics;
     return [
-      ["Роль",role(r)],["Готовность движка",readiness(r)],["Профиль процесса",r?.profile || "—"],["Ожидаемый профиль",r?.expected_profile || "—"],
+      ["Роль",role(r)],["Готовность движка",readiness(r)],["Билд движка",r?.build || "—"],["Ожидаемый билд",r?.expected_build || "—"],
       ["PID сейчас",r?.pid === "0" ? "—" : r?.pid || "—"],
       ["PID при обновлении",change("changes",shard,node) ? change("changes",shard,node).before+" → "+change("changes",shard,node).after : "—"],
       ["PID при перезапуске",change("restarts",shard,node) ? change("restarts",shard,node).before+" → "+change("restarts",shard,node).after : "—"],

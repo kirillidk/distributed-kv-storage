@@ -1,4 +1,5 @@
-package repl
+// Package manifestauth defines the signed gRPC metadata for repl admin requests.
+package manifestauth
 
 import (
 	"context"
@@ -14,7 +15,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const ManifestTokenEnv = "REPL_MANIFEST_TOKEN"
+const TokenEnv = "REPL_MANIFEST_TOKEN"
 
 const (
 	manifestTimeHeader = "repl-manifest-time"
@@ -33,7 +34,8 @@ func manifestMAC(token, method, issuedAt string, request proto.Message) ([]byte,
 	return h.Sum(nil), nil
 }
 
-func signedManifestContext(ctx context.Context, token, method string, request proto.Message) (context.Context, error) {
+// Sign attaches the method, timestamp and protobuf request signature to an outgoing RPC.
+func Sign(ctx context.Context, token, method string, request proto.Message) (context.Context, error) {
 	issuedAt := strconv.FormatInt(time.Now().Unix(), 10)
 	signature, err := manifestMAC(token, method, issuedAt, request)
 	if err != nil {
@@ -42,7 +44,8 @@ func signedManifestContext(ctx context.Context, token, method string, request pr
 	return metadata.AppendToOutgoingContext(ctx, manifestTimeHeader, issuedAt, manifestMACHeader, hex.EncodeToString(signature)), nil
 }
 
-func authorizeManifest(ctx context.Context, token, method string, request proto.Message) error {
+// Verify checks the incoming RPC signature and the timestamp window.
+func Verify(ctx context.Context, token, method string, request proto.Message) error {
 	if token == "" {
 		return status.Error(codes.FailedPrecondition, "manifest updates require REPL_MANIFEST_TOKEN on the repl")
 	}

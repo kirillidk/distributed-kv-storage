@@ -22,6 +22,9 @@ import (
 
 const usage = `usage: kvctl (--address HOST:PORT | --cluster ID) [--timeout DURATION] COMMAND [ARGS...]
        kvctl -i (--cluster ID | --address HOST:PORT)
+       kvctl up -f PATH
+       kvctl apply -f PATH | kvctl down ID
+       kvctl demo ID | kvctl demo stop ID
        kvctl manifest COMMAND
        kvctl cluster COMMAND
 
@@ -65,15 +68,25 @@ func run(ctx context.Context, args []string, stdin *os.File, stdout, stderr io.W
 func dispatch(ctx context.Context, args []string, stdin *os.File, stdout, stderr io.Writer) error {
 	if len(args) > 0 {
 		switch args[0] {
+		case "up":
+			return runTopLevelUp(ctx, args[1:], stdout, stderr)
+		case "apply":
+			return runTopLevelApply(ctx, args[1:], stdin, stdout, stderr)
+		case "down":
+			return runTopLevelDown(ctx, args[1:], stdout, stderr)
+		case "demo":
+			return runDemo(ctx, args[1:], stdout, stderr)
+		case "_apply":
+			return runApprovedApply(ctx, args[1:], stdin, stdout, stderr)
 		case "manifest":
-			return runManifest(ctx, args[1:], stdout, stderr)
+			return runManifest(args[1:], stdout, stderr)
 		case "cluster":
 			return runCluster(ctx, args[1:], stdin, stdout, stderr)
 		}
 	}
 	flags := flagsFor("kvctl", stderr)
 	address := flags.String("address", "", "KVService gRPC address")
-	cluster := flags.String("cluster", "", "local cluster ID")
+	cluster := flags.String("cluster", "", "cluster ID")
 	timeout := flags.Duration("timeout", 3*time.Second, "RPC timeout")
 	interactive := flags.Bool("interactive", false, "open an interactive session")
 	flags.BoolVar(interactive, "i", false, "open an interactive session")

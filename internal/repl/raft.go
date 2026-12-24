@@ -40,12 +40,13 @@ var defaultRaftTiming = raftTiming{
 }
 
 type raftStatus struct {
-	Role         raftRole
-	Term         uint64
-	VotedFor     string
-	LeaderID     string
-	CommitOffset uint64
-	HasQuorum    bool
+	CommittedConfig *raftv1.Configuration
+	Role            raftRole
+	Term            uint64
+	VotedFor        string
+	LeaderID        string
+	CommitOffset    uint64
+	HasQuorum       bool
 }
 
 // raftNode implements elections, log replication and quorum commit. All state transitions
@@ -165,7 +166,7 @@ func newRaftNodeWithVoters(id string, peers map[string]raftv1.RaftServiceClient,
 func (r *raftNode) status() raftStatus {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return raftStatus{Role: r.role, Term: r.hard.Term, VotedFor: r.hard.VotedFor, LeaderID: r.leaderID,
+	return raftStatus{CommittedConfig: r.committedConfig, Role: r.role, Term: r.hard.Term, VotedFor: r.hard.VotedFor, LeaderID: r.leaderID,
 		CommitOffset: r.commitOffset, HasQuorum: r.role == leader && !r.stopped && !r.transferring && r.quorumLocked(time.Now())}
 }
 

@@ -15,7 +15,8 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 )
 
-const finalLoadRate = 60
+// Leave time for local WAL sync and membership changes on the demo laptop.
+const finalLoadRate = 12
 const finalSeedKeys = 256
 
 func seedFinal(ctx context.Context, proxy string) error {

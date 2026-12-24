@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"strconv"
+	"path/filepath"
 	"time"
 
 	replv1 "github.com/kirillidk/distributed-kv-storage/api/gen/go/repl/v1"
@@ -25,7 +25,16 @@ func (p *project) reconcile(current *manifest.Manifest, remote *replv1.GetManife
 	op := remote.GetOperation()
 	if pending != nil && actual == pending.Revision() && op.GetPhase() == completed && op.GetRevision() == actual {
 		if _, err := manifest.Plan(current, pending); err != nil {
-			return nil, err
+			if _, columnErr := manifest.ColumnAddition(current, pending); columnErr != nil {
+				return nil, err
+			}
+			compose, err := p.composeFor(pending, docker.Options{})
+			if err != nil {
+				return nil, err
+			}
+			if err := p.write("compose.yaml", compose, 0600); err != nil {
+				return nil, err
+			}
 		}
 		data, err := pending.ExpandedYAML()
 		if err != nil {
@@ -52,51 +61,13 @@ func (p *project) reconcile(current *manifest.Manifest, remote *replv1.GetManife
 	return current, nil
 }
 
-func (s *Store) Plan(ctx context.Context, wanted *manifest.Manifest, out io.Writer) error {
+func (s *Store) Apply(ctx context.Context, wanted *manifest.Manifest, timeout time.Duration, in io.Reader, out, diag io.Writer) error {
 	return s.withProject(ctx, wanted.ClusterID, false, func(p *project) error {
 		if err := p.checkFiles(); err != nil {
 			return err
 		}
 		current, err := p.manifest(currentFile)
 		if err != nil {
-			return err
-		}
-		source := "local snapshot (stopped)"
-		containers, err := p.docker.Containers(ctx)
-		if err != nil && p.state.Lifecycle != "stopped" {
-			return err
-		}
-		if len(containers) > 0 {
-			remote, err := p.manifestStatus(ctx, current, "")
-			if err != nil {
-				return err
-			}
-			current, err = p.reconcile(current, remote)
-			if err != nil {
-				return err
-			}
-			source = "verified against coordinator"
-		}
-		changes, err := manifest.Plan(current, wanted)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(out, "current=%s desired=%s (%s)\n", current.Revision(), wanted.Revision(), source)
-		_, err = io.WriteString(out, manifest.FormatPlan(changes))
-		return err
-	})
-}
-
-func (s *Store) Apply(ctx context.Context, wanted *manifest.Manifest, batch uint, timeout time.Duration, out, diag io.Writer) error {
-	return s.withProject(ctx, wanted.ClusterID, false, func(p *project) error {
-		if err := p.checkFiles(); err != nil {
-			return err
-		}
-		current, err := p.manifest(currentFile)
-		if err != nil {
-			return err
-		}
-		if _, err = manifest.Plan(current, wanted); err != nil {
 			return err
 		}
 		if _, err = p.docker.Owned(ctx); err != nil {
@@ -117,17 +88,50 @@ func (s *Store) Apply(ctx context.Context, wanted *manifest.Manifest, batch uint
 		if err != nil {
 			return err
 		}
-		changes, err := manifest.Plan(current, wanted)
-		if err != nil {
-			return err
+		if p.state.PendingRevision != "" && p.state.PendingRevision != wanted.Revision() {
+			pending, err := p.manifest(pendingFile)
+			if err != nil {
+				return err
+			}
+			if pending.TopologyRevision() != current.TopologyRevision() {
+				return fmt.Errorf("retry the staged column target %s before applying another revision", p.state.PendingRevision)
+			}
+		}
+		changes, planErr := manifest.Plan(current, wanted)
+		var learnerCompose []byte
+		var column *manifest.ColumnAdditionPlan
+		if planErr != nil {
+			column, planErr = manifest.ColumnAddition(current, wanted)
+			if planErr != nil {
+				return planErr
+			}
+			options := docker.Options{Learners: make(map[string]bool), LearnerManifest: "/etc/kv/" + filepath.Base(learnerFile(wanted))}
+			for _, node := range column.Nodes {
+				options.Learners[node.ID] = true
+			}
+			learnerCompose, err = p.composeFor(wanted, options)
+			if err != nil {
+				return err
+			}
 		}
 		op := remote.GetOperation()
 		if (op.GetPhase() == running || op.GetPhase() == failed) && wanted.Revision() != op.GetRevision() {
 			return fmt.Errorf("retry the accepted target %s before applying another revision", op.GetRevision())
 		}
-		if len(changes) == 0 {
-			_, err = io.WriteString(out, manifest.FormatPlan(changes))
+		if len(changes) == 0 && column == nil {
+			_, err = fmt.Fprintln(out, "Already up to date. No changes.")
 			return err
+		}
+		approval := manifest.Approval(current.Revision(), op.GetGeneration(), wanted.Revision())
+		if op.GetPhase() != running {
+			diff := manifest.FormatPlan(changes)
+			if column != nil {
+				diff = manifest.FormatColumnAddition(column)
+			}
+			ok, err := manifest.Confirm(ctx, in, out, diff)
+			if err != nil || !ok {
+				return err
+			}
 		}
 		data, err := wanted.ExpandedYAML()
 		if err != nil {
@@ -140,12 +144,18 @@ func (s *Store) Apply(ctx context.Context, wanted *manifest.Manifest, batch uint
 		if err := p.save(); err != nil {
 			return err
 		}
-		args := []string{"exec", "-T", docker.NodeService(current.Coordinator()), "repl", "manifest", "apply", "--current", docker.Current, "--desired", docker.Pending, "--timeout", timeout.String()}
-		if batch != 0 {
-			args = append(args, "--batch-size", strconv.FormatUint(uint64(batch), 10))
+		if column != nil {
+			if err := p.startColumn(ctx, column, learnerCompose, data, diag); err != nil {
+				return err
+			}
 		}
+		// The coordinator is reachable only within the Compose network.
+		// Recheck the exact approved transition there without prompting twice.
+		args := []string{"exec", "-T", "-e", docker.ApprovalEnv + "=" + approval,
+			docker.NodeService(current.Coordinator()), "kvctl", "_apply",
+			"--timeout", timeout.String(), "-f", docker.Pending}
 		wait, cancel := context.WithTimeout(ctx, timeout)
-		applyErr := p.docker.Compose(wait, "", diag, diag, args...)
+		applyErr := p.docker.Compose(wait, "", out, diag, args...)
 		cancel()
 		remote, statusErr := p.manifestStatus(ctx, current, "")
 		if statusErr != nil {
@@ -158,7 +168,7 @@ func (s *Store) Apply(ctx context.Context, wanted *manifest.Manifest, batch uint
 		if applied.Revision() != wanted.Revision() {
 			return errors.Join(applyErr, fmt.Errorf("target %s remains pending", wanted.Revision()))
 		}
-		_, err = io.WriteString(out, manifest.FormatPlan(changes))
+		_, err = fmt.Fprintln(out, "Manifest applied.")
 		return err
 	})
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kirillidk/distributed-kv-storage/api/manifestauth"
 	"github.com/kirillidk/distributed-kv-storage/internal/manifest"
 	"gopkg.in/yaml.v3"
 )
@@ -20,9 +21,11 @@ const (
 	Clusterstat = "clusterstat"
 	OwnerLabel  = "kvctl.owner"
 	OwnerEnv    = "KVCTL_COMPOSE_OWNER"
-	TokenEnv    = "REPL_MANIFEST_TOKEN"
+	TokenEnv    = manifestauth.TokenEnv
+	ApprovalEnv = "KVCTL_MANIFEST_APPROVAL"
 	Current     = "/etc/kv/cluster.yaml"
 	Pending     = "/etc/kv/pending.yaml"
+	Topology    = "/etc/kv/topology.yaml"
 	wal         = "/var/lib/repl"
 	logs        = "/var/log/distributed-kv"
 	state       = wal + "/manifest-state"
@@ -31,6 +34,8 @@ const (
 type Options struct {
 	Context                    string
 	ProxyPort, ClusterstatPort int
+	Learners                   map[string]bool
+	LearnerManifest            string
 }
 
 func (o Options) WithDefaults() Options {
@@ -193,8 +198,12 @@ func Render(m *manifest.Manifest, options Options) ([]byte, error) {
 				grace = r.Engine.ShutdownTimeout.Duration + 5*time.Second
 			}
 		}
+		command := []string{"--manifest", Current, "--node-id", node.ID, "--state-dir", state, "--watch-manifest", Topology}
+		if o.Learners[node.ID] {
+			command = []string{"--learner", "--manifest", o.LearnerManifest, "--node-id", node.ID, "--state-dir", state, "--watch-manifest", Topology}
+		}
 		s := service{
-			Image: images[0], Command: []string{"--manifest", Current, "--node-id", node.ID, "--state-dir", state},
+			Image: images[0], Command: command,
 			Environment: []string{TokenEnv}, StopGrace: grace.String(),
 			Volumes:  []string{configMount, name + "-data:" + wal, name + "-logs:" + logs},
 			Networks: map[string]attachment{"cluster": {Aliases: aliases}}, Labels: labels,
@@ -215,7 +224,7 @@ func Render(m *manifest.Manifest, options Options) ([]byte, error) {
 	} {
 		result.Services[item.name] = service{
 			Image: images[i+1], Build: &build{Context: context, Target: item.name, Labels: labels}, DependsOn: names,
-			Command: []string{"--manifest", Current, "--listen", fmt.Sprintf("0.0.0.0:%d", item.containerPort)},
+			Command: []string{"--manifest", Current, "--watch-manifest", Topology, "--listen", fmt.Sprintf("0.0.0.0:%d", item.containerPort)},
 			Ports:   []string{fmt.Sprintf("127.0.0.1:%d:%d", item.hostPort, item.containerPort)},
 			Volumes: []string{configMount}, Networks: map[string]attachment{"cluster": {}}, Labels: labels,
 		}

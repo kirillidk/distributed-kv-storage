@@ -76,6 +76,8 @@ type event struct {
 const directPeersMessage = "Изоляция сети недоступна при прямых соединениях между узлами"
 
 type clusterOptions struct {
+	column        *manifest.Manifest
+	columnPath    string
 	directPeers   bool
 	proxyAddress  string
 	stateDir      string
@@ -85,6 +87,8 @@ type clusterOptions struct {
 
 type cluster struct {
 	clusterOptions
+	projectID        string
+	power            func(context.Context, string, bool) error
 	writeConn        *grpc.ClientConn
 	writeClient      kvv1.KVServiceClient
 	mu               sync.Mutex
@@ -115,19 +119,25 @@ func (c *cluster) log(message string) {
 }
 
 func newCluster(dir, replBin, manifestPath string, options clusterOptions) (*cluster, error) {
+	return startCluster(context.Background(), dir, replBin, manifestPath, options)
+}
+
+func startCluster(startup context.Context, dir, replBin, manifestPath string, options clusterOptions) (*cluster, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &cluster{clusterOptions: options, replBin: replBin, cancel: cancel, ctx: ctx, keyCount: 256, valueBytes: 256}
-	err := c.configure(dir, manifestPath)
-	if err == nil {
-		for i := range c.nodes {
-			if err = c.start(i); err != nil {
-				break
-			}
-		}
-	}
-	if err != nil {
+	if err := c.configure(dir, manifestPath); err != nil {
 		c.close()
 		return nil, err
+	}
+	for i := range c.nodes {
+		if err := startup.Err(); err != nil {
+			c.close()
+			return nil, err
+		}
+		if err := c.start(i); err != nil {
+			c.close()
+			return nil, err
+		}
 	}
 	c.workers.Go(func() { c.monitor(ctx) })
 	c.workers.Go(func() { c.generateLoad(ctx) })
@@ -167,7 +177,22 @@ func (c *cluster) configure(dir, manifestPath string) error {
 		}
 	}
 
-	c.nodes = make([]node, len(topology.Nodes))
+	// Keep node addresses stable for the process waiters when the column joins.
+	capacity := len(topology.Nodes)
+	if c.column != nil {
+		capacity = len(c.column.Nodes)
+	}
+	c.nodes = make([]node, len(topology.Nodes), capacity)
+	if c.column != nil {
+		c.columnPath = filepath.Join(dir, "column-candidate.yaml")
+		data, err := c.column.ExpandedYAML()
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(c.columnPath, data, 0600); err != nil {
+			return err
+		}
+	}
 	c.links = []*link{}
 	index := make(map[string]int)
 	connect := grpc.WithTransportCredentials(insecure.NewCredentials())
@@ -308,6 +333,13 @@ func (c *cluster) start(i int) error {
 		return err
 	}
 	args := []string{"--manifest", n.manifest, "--node-id", n.Name}
+	if c.columnPath != "" {
+		if n.manifest == c.columnPath {
+			args = append([]string{"--learner"}, args...)
+		} else {
+			args = append(args, "--column-manifest", c.columnPath)
+		}
+	}
 	if c.stateDir != "" {
 		// repl namespaces the persistent state files by node ID.
 		args = append(args, "--state-dir", c.stateDir)
@@ -330,6 +362,7 @@ func (c *cluster) start(i int) error {
 		defer c.mu.Unlock()
 		// If repl itself exited unexpectedly, also stop its supervised engine.
 		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		n := &c.nodes[i] // column addition may have reallocated the slice
 		if n.Running {
 			c.log(fmt.Sprintf("%s exited (%v)", n.Name, err))
 		}

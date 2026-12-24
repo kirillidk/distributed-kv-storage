@@ -20,9 +20,10 @@ import (
 )
 
 const (
-	currentFile = "config/cluster.yaml"
-	pendingFile = "config/pending.yaml"
-	tokenFile   = "secrets/manifest-token"
+	currentFile  = "config/cluster.yaml"
+	pendingFile  = "config/pending.yaml"
+	topologyFile = "config/topology.yaml"
+	tokenFile    = "secrets/manifest-token"
 )
 
 type State struct {
@@ -33,6 +34,7 @@ type State struct {
 	CurrentRevision string `json:"current_revision"`
 	PendingRevision string `json:"pending_revision,omitempty"`
 	Lifecycle       string `json:"lifecycle"`
+	BuildContext    string `json:"build_context,omitempty"`
 }
 
 func (s State) ProxyAddress() string { return fmt.Sprintf("127.0.0.1:%d", s.ProxyPort) }
@@ -238,9 +240,9 @@ func (p *project) manifest(name string) (*manifest.Manifest, error) {
 // Docker uses these host paths directly, so require real directories and
 // regular files even though the local file operations are already root-bound.
 func (p *project) checkFiles() error {
-	for _, name := range []string{"config", "secrets", "compose.yaml", currentFile, tokenFile, pendingFile} {
+	for _, name := range []string{"config", "secrets", "compose.yaml", currentFile, tokenFile, pendingFile, topologyFile} {
 		info, err := p.root.Lstat(name)
-		if name == pendingFile && errors.Is(err, fs.ErrNotExist) {
+		if (name == pendingFile || name == topologyFile) && errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
@@ -292,7 +294,7 @@ func (s *Store) ProxyAddress(id string) (string, error) {
 	}
 	// Once down releases a port, another deployment can reuse it.
 	if st.Lifecycle != "running" {
-		return "", fmt.Errorf("cluster %q is %s, start it with kvctl cluster up -f %s", id, st.Lifecycle, filepath.Join(s.root, name, currentFile))
+		return "", fmt.Errorf("cluster %q is %s, start it with kvctl up -f %s", id, st.Lifecycle, filepath.Join(s.root, name, currentFile))
 	}
 	return st.ProxyAddress(), nil
 }

@@ -81,10 +81,12 @@ func (r *replicaRuntime) updateStatus() *replv1.ManifestReplicaStatus {
 	if running {
 		applied = r.proposals.observed.Load()
 	}
+	config := raft.CommittedConfig
 	return &replv1.ManifestReplicaStatus{
+		CommittedVoters: slices.Clone(config.Voters), Joint: len(config.OldVoters) != 0,
 		ShardId: r.placement.Shard.ShardID, ColumnId: r.placement.Column(),
 		EngineRevision: c.want.Engine.Revision(), Generation: c.want.Generation,
-		Ready:         running && !c.want.Updating && r.proposals.serving.Load() && (!r.learner || r.raft.isVoter()),
+		Ready:         running && !c.want.Updating && r.proposals.serving.Load(),
 		AppliedOffset: applied, CommitOffset: raft.CommitOffset,
 		RecoveryOffset: c.want.RecoveryOffset, Pid: int64(c.pid), Error: cmp.Or(c.err, c.recoveryError),
 		Term: raft.Term, LeaderId: raft.LeaderID, HasQuorum: raft.HasQuorum,

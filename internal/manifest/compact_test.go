@@ -18,14 +18,97 @@ func decodeCompact(t *testing.T, body string) *Manifest {
 	return m
 }
 
-func TestCompactExampleExpansionAndPlans(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "examples", "cluster.yaml"))
+func TestNumberedShardOverrides(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "64-shards.yaml"))
 	require.NoError(t, err)
 	source := string(data)
-	canary := "        replica_overrides:\n          shard-17: {profile: kv-metrics}\n"
-	plain := strings.Replace(source, "      b:\n"+canary, "      b: {}\n", 1)
-	column := strings.Replace(plain, "      b: {}", "      b: {profile: kv-metrics}", 1)
-	all := strings.Replace(plain, "    profile: kv-stable", "    profile: kv-metrics", 1)
+	override := func(column string) string {
+		return strings.Replace(source, "    c: {}", "    c: "+column, 1)
+	}
+	t.Run("same revision as explicit ID", func(t *testing.T) {
+		numbered := decodeCompact(t, override(`{overrides: [{shards: "1", build: kv-metrics}]}`))
+		explicit := decodeCompact(t, override(`{replica_overrides: {shard-01: {build: kv-metrics}}}`))
+		require.Equal(t, explicit.Revision(), numbered.Revision())
+		changes, err := Plan(explicit, numbered)
+		require.NoError(t, err)
+		require.Empty(t, changes)
+		changes, err = Plan(decodeCompact(t, source), numbered)
+		require.NoError(t, err)
+		require.Len(t, changes, 1)
+		require.Equal(t, "shard-01", changes[0].ShardID)
+		require.Equal(t, "c", changes[0].ColumnID)
+	})
+
+	t.Run("ranges and lists across rules and columns", func(t *testing.T) {
+		target := override(`{overrides: [{shards: "0-2, 5, 8-10", build: kv-metrics}, {shards: "17, 19, 63", build: kv-metrics}]}`)
+		target = strings.Replace(target, "    a: {}", `    a: {overrides: [{shards: "17", build: kv-metrics}]}`, 1)
+		baseline := decodeCompact(t, source)
+		desired := decodeCompact(t, target)
+		require.Equal(t, baseline.TopologyRevision(), desired.TopologyRevision())
+		changes, err := Plan(baseline, desired)
+		require.NoError(t, err)
+		var replicas []string
+		for _, change := range changes {
+			require.True(t, change.Restart())
+			replicas = append(replicas, change.ShardID+"/"+change.ColumnID)
+		}
+		require.ElementsMatch(t, []string{
+			"shard-00/c", "shard-01/c", "shard-02/c", "shard-05/c", "shard-08/c", "shard-09/c",
+			"shard-10/c", "shard-17/a", "shard-17/c", "shard-19/c", "shard-63/c",
+		}, replicas)
+	})
+
+	t.Run("replica build precedes column and node builds", func(t *testing.T) {
+		nodeOverride := strings.Replace(override(`{build: kv-stable, overrides: [{shards: "1", build: kv-metrics}]}`),
+			"engine_builds:", "nodes:\n  shard-00-09-c: {build_overrides: {kv-stable: kv-metrics}}\nengine_builds:", 1)
+		m := decodeCompact(t, nodeOverride)
+		local := m.LocalReplicas("shard-00-09-c")
+		require.Equal(t, "shard-00", local[0].Shard.ShardID)
+		require.NotContains(t, local[0].Engine.Command, "--metrics-listen")
+		require.Equal(t, "shard-01", local[1].Shard.ShardID)
+		require.Contains(t, local[1].Engine.Command, "--metrics-listen")
+	})
+
+	for _, tc := range []struct{ column, want string }{
+		{`{overrides: [{shards: "", build: kv-metrics}]}`, "overrides[0].shards requires a nonempty selector"},
+		{`{overrides: [{shards: null, build: kv-metrics}]}`, "overrides[0].shards requires a nonempty selector"},
+		{`{overrides: [{build: kv-metrics}]}`, "overrides[0].shards requires a nonempty selector"},
+		{`{overrides: [{shards: "1"}]}`, "overrides[0].build is required"},
+		{`{overrides: [{shards: 1, build: kv-metrics}]}`, "expected a string"},
+		{`{overrides: [{shards: "-1", build: kv-metrics}]}`, "expected a nonnegative decimal shard number"},
+		{`{overrides: [{shards: "2-0", build: kv-metrics}]}`, "range start exceeds the end"},
+		{`{overrides: [{shards: "0-999999999999999999999999", build: kv-metrics}]}`, "outside 0-63"},
+		{`{overrides: [{shards: "64", build: kv-metrics}]}`, "outside 0-63"},
+		{`{overrides: [{shards: "1,", build: kv-metrics}]}`, "expected a nonnegative decimal shard number"},
+		{`{overrides: [{shards: "0-1,01", build: kv-metrics}]}`, "overrides[0].shards repeats shard number 1"},
+		{`{overrides: [{shards: "0-1", build: kv-metrics}, {shards: "1-2", build: kv-stable}]}`, "overrides[1].shards repeats shard number 1"},
+		{`{overrides: [{shards: "1", build: missing}]}`, "overrides[0].build"},
+		{`{overrides: [null]}`, "overrides[0] must be a mapping"},
+		{`{overrides: null}`, "overrides must be a list"},
+		{`{overrides: [], replica_overrides: {}}`, "cannot mix overrides and replica_overrides"},
+	} {
+		t.Run(tc.column, func(t *testing.T) {
+			_, err := Decode(strings.NewReader(override(tc.column)))
+			require.ErrorContains(t, err, "shards.columns.c")
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+	require.Equal(t, decodeCompact(t, source).Revision(), decodeCompact(t, override(`{overrides: []}`)).Revision())
+
+	withSets := strings.Replace(compactSets, "replica_overrides: {b: {build: custom}}",
+		`overrides: [{shards: "0", build: custom}]`, 1)
+	_, err = Decode(strings.NewReader(withSets))
+	require.ErrorContains(t, err, "shard_sets[1].columns.x.overrides requires shard_count")
+}
+
+func TestCompactExampleExpansionAndPlans(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "64-shards.yaml"))
+	require.NoError(t, err)
+	source := string(data)
+	canary := "      replica_overrides:\n        shard-17: {build: kv-metrics}\n"
+	plain := strings.Replace(source, "    b:\n"+canary, "    b: {}\n", 1)
+	column := strings.Replace(plain, "    b: {}", "    b: {build: kv-metrics}", 1)
+	all := strings.Replace(plain, "build: kv-stable", "build: kv-metrics", 1)
 	baseline, sample := decodeCompact(t, plain), decodeCompact(t, source)
 	require.Len(t, sample.Shards, 64)
 	require.Len(t, sample.Nodes, 21)
@@ -77,7 +160,7 @@ func TestCompactExampleExpansionAndPlans(t *testing.T) {
 	require.Len(t, changes, 1)
 	require.True(t, changes[0].Restart())
 	require.Equal(t, changes[0].Current.Command[1:], changes[0].Desired.Command[1:])
-	withVoter := strings.Replace(source, "      c: {}", "      c: {}\n      d: {}", 1)
+	withVoter := strings.Replace(source, "    c: {}", "    c: {}\n    d: {}", 1)
 	_, err = Plan(sample, decodeCompact(t, withVoter))
 	require.ErrorContains(t, err, "voter placement")
 
@@ -91,14 +174,33 @@ func TestCompactNodeIDsShowShardRange(t *testing.T) {
 cluster_id: demo
 engines_per_node: 3
 defaults: {listen_host: 0.0.0.0, repl_port: 7001, engine_port: 8000, restart_delay: 1s, shutdown_timeout: 5s, data_dir: "data/{shard_id}"}
-engine_profiles:
+engine_builds:
   kv: {command: [kv-engine, --port, "{engine_port}"]}
 shard_sets:
   - ids: {prefix: shard-, count: 5}
-    profile: kv
+    build: kv
     columns: {a: {}, b: {}, c: {}}
 `
 	m := decodeCompact(t, source)
+	implicit := strings.Replace(source, "prefix: shard-, ", "", 1)
+	require.Equal(t, m.Revision(), decodeCompact(t, implicit).Revision())
+	simple := strings.Split(source, "shard_sets:")[0] + "shard_count: 5\nbuild: kv\ncolumns: {a: {}, b: {}, c: {}}\n"
+	require.Equal(t, m.Revision(), decodeCompact(t, simple).Revision())
+	nested := strings.Split(source, "shard_sets:")[0] + "shard_count: 5\nshards:\n  build: kv\n  columns: {a: {}, b: {}, c: {}}\n"
+	require.Equal(t, m.Revision(), decodeCompact(t, nested).Revision())
+	for _, invalid := range []string{
+		source + "shard_count: 5\n",
+		simple + "shards: []\n",
+		strings.Replace(simple, "count: 5", "count: 0", 1),
+		nested + "build: kv\n",
+		nested + "columns: {}\n",
+		strings.Replace(nested, "shard_count: 5\n", "", 1),
+		strings.Replace(nested, "  build:", "  unknown:", 1),
+		source + "shards: {}\n",
+	} {
+		_, err := Decode(strings.NewReader(invalid))
+		require.Error(t, err)
+	}
 	require.Len(t, m.Nodes, 6)
 	for _, column := range []string{"a", "b", "c"} {
 		require.Len(t, m.LocalReplicas("shard-0-2-"+column), 3)
@@ -112,7 +214,7 @@ shard_sets:
 	require.Len(t, singleton.LocalReplicas("shard-3-b"), 1)
 
 	_, err := Decode(strings.NewReader(source + `  - ids: [shard-0-2]
-    profile: kv
+    build: kv
     columns: {a: {}}
 `))
 	require.ErrorContains(t, err, `node ID "shard-0-2-a" conflicts between`)
@@ -132,14 +234,14 @@ defaults:
 nodes:
   node-1: {connect_host: 127.0.0.1}
   node-2: {connect_host: 127.0.0.1, repl_port: 7002, engine_port: 8011, metrics_port: 2121}
-engine_profiles:
+engine_builds:
   kv: {command: [kv-engine, --port, "{engine_port}", --metrics-listen, "{metrics_listen_addr}"]}
 shard_sets:
   - ids: [shard-a]
-    profile: kv
+    build: kv
     placement: {voters: [node-1, node-2]}
   - ids: [shard-b]
-    profile: kv
+    build: kv
     placement: {voters: [node-1]}
 `)
 	legacy, err := Load(filepath.Join("testdata", "two-shards.yaml"))
@@ -151,22 +253,22 @@ const compactSets = `version: 1
 cluster_id: allocation
 engines_per_node: 2
 defaults: {restart_delay: 1s, shutdown_timeout: 5s, listen_host: "::1", repl_port: 7001, engine_port: 8000, data_dir: "data/{shard_id}"}
-engine_profiles:
+engine_builds:
   base: {command: [/bin/base, "{engine_port}"]}
   node: {command: [/bin/node, "{node_id}"]}
   column: {command: [/bin/column, "{shard_id}"]}
   custom: {command: [/bin/custom, "{listen_host}"]}
 nodes:
-  a-098-099-x: {connect_host: "::1", profile_overrides: {base: node, node: custom}, restart_delay: 2s}
+  a-098-099-x: {connect_host: "::1", build_overrides: {base: node, node: custom}, restart_delay: 2s}
   idle: {}
 shard_sets:
   - ids: {prefix: a-, first: 98, count: 4}
-    profile: base
+    build: base
     columns: {x: {}, z: {}}
   - ids: [b, aa]
-    profile: base
+    build: base
     columns:
-      x: {profile: column, replica_overrides: {b: {profile: custom}}}
+      x: {build: column, replica_overrides: {b: {build: custom}}}
 `
 
 func TestCompactPlacementStableAcrossSetsAndColumns(t *testing.T) {
@@ -212,8 +314,8 @@ func TestCompactValidation(t *testing.T) {
 		{"{engine_port}", "{bad}", "unknown substitution {bad}"},
 		{"{engine_port}", "{metrics_listen_addr}", "needs metrics_port"},
 		{"data_dir: \"data/{shard_id}\"", "data_dir: 12", "expected a string"},
-		{"profile_overrides: {base: node, node: custom}", "profile_overrides: {base: missing}", "unknown engine profile"},
-		{"b: {profile: custom}", "bb: {profile: custom}", "does not reference a shard"},
+		{"build_overrides: {base: node, node: custom}", "build_overrides: {base: missing}", "unknown engine build"},
+		{"b: {build: custom}", "bb: {build: custom}", "does not reference a shard"},
 		{"ids: [b, aa]", "ids: [a-098, aa]", "duplicate shard ID"},
 		{"ids: [b, aa]", "ids: [b, aa]\n    placement: {voters: [a-098-099-x, x]}", "conflicts between"},
 	} {
@@ -241,11 +343,11 @@ defaults:
   restart_delay: 1s
   shutdown_timeout: 5s
   data_dir: data/{node_id}/{shard_id}
-engine_profiles:
+engine_builds:
   kv: {command: [kv-engine, --port, "{engine_port}", --metrics-listen, "{metrics_listen_addr}"]}
 shard_sets:
   - ids: [s1, s0]
-    profile: kv
+    build: kv
     columns: {b: {}, a: {}}
 `
 	m := decodeCompact(t, spec)
@@ -267,4 +369,49 @@ shard_sets:
 		_, err := Decode(strings.NewReader(strings.Replace(spec, tc.from, tc.to, 1)))
 		require.ErrorContains(t, err, tc.want)
 	}
+}
+
+func TestLocalHundredShardExample(t *testing.T) {
+	m, err := Load(filepath.Join("testdata", "100-shards-8-replicas.yaml"))
+	require.NoError(t, err)
+	require.Len(t, m.Shards, 100)
+	require.Len(t, m.Nodes, 80)
+	for _, shard := range m.Shards {
+		columns := make([]string, 0, len(shard.Replicas))
+		for _, replica := range shard.Replicas {
+			columns = append(columns, replica.Column())
+		}
+		require.ElementsMatch(t, []string{"a", "b", "c", "d", "e", "f", "g", "h"}, columns, shard.ID)
+	}
+	for _, node := range m.Nodes {
+		require.Len(t, m.LocalReplicas(node.ID), 10, node.ID)
+	}
+}
+
+func TestLegacyBuildKeys(t *testing.T) {
+	const legacy = `version: 1
+cluster_id: demo
+shard_count: 1
+engines_per_node: 1
+defaults: {listen_host: 0.0.0.0, repl_port: 7001, engine_port: 8000, restart_delay: 1s, shutdown_timeout: 5s, data_dir: "data/{shard_id}"}
+engine_profiles:
+  profile: {command: [kv-engine, profile]}
+  other: {command: [kv-engine, other]}
+nodes:
+  shard-0-a: {profile_overrides: {profile: other}}
+shards:
+  profile: profile
+  columns:
+    a: {}
+    profile: {profile: other, replica_overrides: {shard-0: {profile: profile}}}
+    c: {}
+`
+	current := strings.NewReplacer("engine_profiles:", "engine_builds:", "profile_overrides:", "build_overrides:",
+		"  profile: profile", "  build: profile", "{profile: other, replica", "{build: other, replica", "{profile: profile}", "{build: profile}").Replace(legacy)
+	m := decodeCompact(t, current)
+	require.Equal(t, m, decodeCompact(t, legacy))
+	require.Equal(t, []string{"kv-engine", "profile"}, m.LocalReplicas("shard-0-profile")[0].Engine.Command)
+	require.Equal(t, []string{"kv-engine", "other"}, m.LocalReplicas("shard-0-a")[0].Engine.Command)
+	_, err := Decode(strings.NewReader(strings.Replace(current, "  build: profile", "  build: profile\n  profile: other", 1)))
+	require.Error(t, err)
 }

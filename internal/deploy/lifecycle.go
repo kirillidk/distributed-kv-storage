@@ -67,7 +67,7 @@ func (s *Store) Up(ctx context.Context, wanted *manifest.Manifest, options docke
 				return err
 			}
 			if wanted.Revision() != current.Revision() {
-				return fmt.Errorf("manifest differs from deployed snapshot, use manifest plan/apply or start with -f %s/config/cluster.yaml", p.docker.Dir)
+				return fmt.Errorf("manifest differs from deployed snapshot, use kvctl apply or start with -f %s/config/cluster.yaml", p.docker.Dir)
 			}
 			containers, err := p.docker.Containers(ctx)
 			if err != nil {
@@ -99,7 +99,7 @@ func (s *Store) Up(ctx context.Context, wanted *manifest.Manifest, options docke
 				return err
 			}
 		}
-		if err := p.docker.Compose(ctx, token, diag, diag, "up", "-d", "--no-build", "--pull", "never"); err != nil {
+		if err := p.docker.Compose(ctx, token, diag, diag, "up", "-d", "--no-recreate", "--no-build", "--pull", "never"); err != nil {
 			return err
 		}
 		report, err := p.waitReady(ctx, current)
@@ -110,8 +110,8 @@ func (s *Store) Up(ctx context.Context, wanted *manifest.Manifest, options docke
 		if err := p.save(); err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "cluster=%s nodes=%d engines=%d shards_with_leader=%d proxy=%s clusterstat=%s\n",
-			p.state.ClusterID, len(current.Nodes), report.Ready, len(report.Leaders), p.state.ProxyAddress(), p.state.StatURL())
+		fmt.Fprintf(out, "cluster=%s nodes=%d shards=%d ready=%d/%d shards_with_leader=%d proxy=%s clusterstat=%s\n",
+			p.state.ClusterID, len(current.Nodes), len(current.Shards), report.Ready, report.Engines, len(report.Leaders), p.state.ProxyAddress(), p.state.StatURL())
 		fmt.Fprintf(out, "kvctl -i --cluster %s\n", p.state.ClusterID)
 		return nil
 	})
@@ -155,7 +155,7 @@ func (p *project) initialize(m *manifest.Manifest, o docker.Options, compose []b
 	if err := p.write(tokenFile, []byte(token+"\n"), 0600); err != nil {
 		return err
 	}
-	p.state = State{ClusterID: m.ClusterID, Owner: p.docker.Owner, CurrentRevision: m.Revision(), ProxyPort: o.ProxyPort, StatPort: o.ClusterstatPort, Lifecycle: "starting"}
+	p.state = State{ClusterID: m.ClusterID, Owner: p.docker.Owner, CurrentRevision: m.Revision(), ProxyPort: o.ProxyPort, StatPort: o.ClusterstatPort, Lifecycle: "starting", BuildContext: o.Context}
 	return p.save()
 }
 
@@ -262,6 +262,9 @@ func (s *Store) Down(ctx context.Context, id string, destroy bool, out, diag io.
 			if err != nil {
 				return err
 			}
+			if err := p.stopDemo(ctx); err != nil {
+				return fmt.Errorf("stop demo for %q: %w", id, err)
+			}
 		}
 		if err = p.docker.Compose(ctx, "", diag, diag, "down"); err != nil {
 			return err
@@ -285,5 +288,32 @@ func (s *Store) Down(ctx context.Context, id string, destroy bool, out, diag io.
 		}
 		fmt.Fprintf(out, "cluster=%s destroyed\n", id)
 		return nil
+	})
+}
+
+// NodePower only addresses a service present in this deployment's manifests.
+func (s *Store) NodePower(ctx context.Context, id, nodeID string, start bool) error {
+	return s.withProject(ctx, id, false, func(p *project) error {
+		if p.state.Lifecycle != "running" {
+			return fmt.Errorf("cluster %q is %s", id, p.state.Lifecycle)
+		}
+		if err := p.checkFiles(); err != nil {
+			return err
+		}
+		m, err := p.manifest(currentFile)
+		if err != nil {
+			return err
+		}
+		if _, err := m.FindNode(nodeID); err != nil {
+			return err
+		}
+		if _, err := p.docker.Owned(ctx); err != nil {
+			return err
+		}
+		action := "stop"
+		if start {
+			action = "start"
+		}
+		return p.docker.Compose(ctx, "", io.Discard, io.Discard, action, docker.NodeService(nodeID))
 	})
 }

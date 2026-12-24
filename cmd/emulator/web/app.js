@@ -7,6 +7,7 @@ const visibleGraphs = new Set();
 const visibility = new IntersectionObserver(entries => {
   for (const entry of entries) {
     const graph = graphs[Number(entry.target.dataset.graph)];
+    if (!graph || graph.panel !== entry.target) continue;
     if (entry.isIntersecting) {
       visibleGraphs.add(graph);
       drawGraph(graph);
@@ -18,7 +19,6 @@ const visibility = new IntersectionObserver(entries => {
 const clock = new Intl.DateTimeFormat("ru-RU", {timeZone:"UTC",timeStyle:"medium"});
 const shardButtons = [];
 let large = false, allLinks = false;
-let previewIndex = -1;
 const series = [
   ["requested","#c1b1ff"],["sent","#7cc8ff"],["ok","#85edb7"],
   ["failed","#ffa397"],["timeouts","#e0aaff"],["skipped","#f6cc7a"]
@@ -30,12 +30,32 @@ let readVersion = 0, refreshVersion = 0;
 
 function group() { return state.shards[selectedShard]; }
 
-function majority(shard) { return Math.floor(shard.replicas.length/2)+1; }
+function powerLabel(node,single) {
+  return (node.running ? "Остановить " : "Запустить ") + (single ? "реплику" : "узел");
+}
+
+function readyCount(shard) {
+  return shard.replicas.filter(r => state.nodes[r.node].running &&
+    (state.final_demo ? finalDashboard.get(shard.id,r.node)?.ready : r.ready)).length;
+}
+
+function quorumLabel(shard,available) {
+  if (available === null) return "Нет статуса Raft";
+  let voters = shard.replicas.length;
+  if (state.final_demo) {
+    const reports = shard.replicas.map(r => finalDashboard.get(shard.id,r.node)).filter(Boolean);
+    const active = reports.find(r => r.has_quorum && r.node_id === r.leader_id) || reports[0];
+    if (active?.joint) return available ? "Совместный состав" : "Нет кворума";
+    if (!active?.voters) return available ? "Кворум есть" : "Нет кворума";
+    voters = active.voters;
+  }
+  return (available ? "Кворум есть" : "Нет кворума")+" · нужно "+(Math.floor(voters/2)+1);
+}
 
 function hasQuorum(shard) {
   if (state.final_demo) return state.dashboard?.quorum?.[shard.id] ?? null;
   const members = shard.replicas.filter(r => r.ready && state.nodes[r.node].running);
-  const needed = majority(shard);
+  const needed = Math.floor(shard.replicas.length/2)+1;
   return members.some(r => 1+members.filter(peer => state.links.some(l =>
     l.up && ((l.a === r.node && l.b === peer.node) || (l.b === r.node && l.a === peer.node))
   )).length >= needed);
@@ -63,11 +83,6 @@ function selectShard(index) {
   }
 }
 
-function showPreview(index) {
-  previewIndex = index;
-  $("preview").textContent = shardButtons[index]?.title || "";
-}
-
 function nextIssue(level) {
   for (let step=1; step<=shardButtons.length; step++) {
     const index = (selectedShard+step)%shardButtons.length;
@@ -79,13 +94,13 @@ function nextIssue(level) {
   }
 }
 
-$("tiles").onkeydown = event => {
-  const columns = getComputedStyle($("tiles")).gridTemplateColumns.split(" ").length;
-  const steps = {ArrowLeft:-1,ArrowRight:1,ArrowUp:-columns,ArrowDown:columns};
+$("shards").onkeydown = event => {
+  const page = Math.max(1,Math.floor($("shards").clientHeight / shardButtons[selectedShard].offsetHeight));
+  const steps = {ArrowLeft:-1,ArrowRight:1,ArrowUp:-1,ArrowDown:1,PageUp:-page,PageDown:page,
+    Home:-selectedShard,End:shardButtons.length-1-selectedShard};
   if (!Object.hasOwn(steps,event.key)) return;
   event.preventDefault();
-  const index = selectedShard+steps[event.key];
-  if (!shardButtons[index]) return;
+  const index = Math.max(0,Math.min(shardButtons.length-1,selectedShard+steps[event.key]));
   selectShard(index);
   display();
   shardButtons[index].focus({preventScroll:true});
@@ -141,7 +156,7 @@ function addGraph(indices, shardIndex) {
     panel.onclick = () => { selectShard(shardIndex); display(); };
     if (count > 3) {
       panel.classList.add("wide");
-      panel.style.height = Math.max(144,count*24)+"px";
+      panel.style.height = Math.max(180,count*24)+"px";
     }
   } else {
     panel.style.height = Math.max(166,Math.ceil(count/2)*70+26)+"px";
@@ -159,7 +174,7 @@ function addGraph(indices, shardIndex) {
       button.style.top = count < 3 ? "55%" : top ? "23%" : "77%";
     } else {
       const angle = 2*Math.PI*k/count;
-      button.style.left = 50+36*Math.sin(angle)+"%";
+      button.style.left = 50+28*Math.sin(angle)+"%";
       button.style.top = 50-32*Math.cos(angle)+"%";
     }
     name.textContent = state.nodes[i].name;
@@ -182,12 +197,15 @@ function addGraph(indices, shardIndex) {
 function initTopology() {
   if (shardButtons.length) return;
   const count = state.nodes.length;
-  $("shards").classList.toggle("compact",state.shards.length > 4);
-  large = state.shards.length > 8;
-  $("navigator").hidden = $("show-all").hidden = !large;
-  $("shards").hidden = large;
-  $("map").classList.toggle("focused",large);
-  if (count > 6 || large) {
+  if (state.attached) {
+    $("keys-title").textContent = "Запись и чтение через proxy";
+    if (!watchedKey) $("result").textContent = "Прочитайте ключ через proxy.";
+  }
+  large = state.shards.length > 8 || count > 6;
+  $("navigator").hidden = false;
+  $("show-all").hidden = !large;
+  $("map").classList.toggle("focused",large && !allLinks);
+  if (large) {
     $("map").classList.add("overview");
     state.shards.forEach((s,i) => addGraph(s.replicas.map(r => r.node),i));
   } else {
@@ -195,27 +213,16 @@ function initTopology() {
   }
   state.shards.forEach((s,i) => {
     const button = document.createElement("button");
-    if (large) {
-      button.className = "tile";
-      button.onclick = () => { selectShard(i); display(); };
-      button.onmouseenter = button.onfocus = () => showPreview(i);
-      button.onmouseleave = button.onblur = () => showPreview(-1);
-      shardButtons.push(button);
-      $("tiles").append(button);
-      return;
-    }
-    button.className = "shard-card";
-    const name = document.createElement("strong"), leaders = document.createElement("span");
-    const placement = document.createElement("span"), stats = document.createElement("small");
-    leaders.className = "shard-leaders"; placement.className = "placement";
+    button.className = "shard-row";
+    const name = document.createElement("strong");
     name.textContent = s.id;
-    placement.textContent = s.replicas.map(r => state.nodes[r.node].name).join(" · ");
-    button.append(name,leaders,placement,stats);
+    button.append(name);
+    for (let k=0; k<5; k++) button.append(document.createElement("span"));
     button.onclick = () => { selectShard(i); display(); };
     shardButtons.push(button);
     $("shards").append(button);
   });
-  selectShard(0);
+  selectShard(selectedShard);
   if ($("key").value === "demo/message") $("key").value = state.shards[0].key;
   $("key-count").value = state.key_count; $("value-bytes").value = state.value_bytes;
   resolveKey();
@@ -350,6 +357,7 @@ function displayProof() {
 }
 
 function display() {
+  $("restore").hidden = $("proof").hidden = !!state?.attached;
   const locked = !online || pending || state?.busy;
   for (const id of ["load","power","network","write","read","rate","rate-number","key-count","value-bytes","sample-key","restore","proof","key","value"]) $(id).disabled = locked;
   $("live").textContent = online ? state?.busy ? "Проверка данных…" : "Стенд онлайн" : "Нет соединения";
@@ -369,47 +377,44 @@ function display() {
     button.setAttribute("aria-pressed",String(i === selectedShard));
     const available = hasQuorum(s);
     replicas += s.replicas.length;
-    ready += s.replicas.filter(r => r.ready).length;
+    const count = readyCount(s);
+    ready += count;
     if (available) availableShards++;
 
-    const leaders = s.replicas.filter(r => r.leader).map(r => nodes[r.node].name);
-    if (large) {
-      button.tabIndex = i === selectedShard ? 0 : -1;
-      const impaired = s.replicas.some(r => !r.ready || !nodes[r.node].running || nodes[r.node].isolated);
-      const reason = !available ? "Нет кворума" : impaired ? "Реплика недоступна" :
-        leaders.length !== 1 ? "Смена лидера" : latest?.failed ? "Ошибки записи" : latest?.skipped ? "Пропуски" : "";
-      const level = !available ? "critical" : reason ? "warning" : "healthy";
-      totals[level]++;
-      button.dataset.level = level;
-      button.title = [s.id,reason || "Лидер "+leaders[0],(latest?.ok || 0)+" подтв./с"].join(" · ");
-      button.setAttribute("aria-label",button.title);
-      return;
-    }
-    button.classList.toggle("degraded",available === false);
-    button.querySelector(".shard-leaders").textContent = leaders.length ? "Лидер · "+leaders.join(", ") : "Выборы лидера";
-    button.querySelector("small").textContent = state.shards.length > 4
-      ? (available ? (latest?.ok || 0)+" подтверждено/с" : "Нет кворума")+" · "+(latest?.failed || 0)+" ошибок/с"
-      : (available === null ? "Нет статуса Raft" : available ? "Большинство доступно" : "Потерян кворум")+" · "+loadSummary(latest);
+    const leaders = s.replicas.filter(r => r.leader && nodes[r.node].running).map(r => nodes[r.node].name);
+    const impaired = count !== s.replicas.length || s.replicas.some(r => nodes[r.node].isolated);
+    const level = available === false ? "critical" :
+      available === null || impaired || leaders.length !== 1 || latest?.failed || latest?.skipped ? "warning" : "healthy";
+    totals[level]++;
+    button.tabIndex = i === selectedShard ? 0 : -1;
+    button.dataset.level = level;
+    const leader = leaders.length === 1 ? leaders[0] : "Выборы";
+    const readiness = count+"/"+s.replicas.length;
+    const label = quorumLabel(s,available);
+    const values = [leader,readiness,label,latest?.ok || 0,latest?.failed || 0];
+    values.forEach((value,k) => {
+      const cell = button.children[k+1];
+      if (cell.textContent !== String(value)) cell.textContent = value;
+    });
+    button.title = s.replicas.map(r => nodes[r.node].name).join(" · ")+" — "+loadSummary(latest);
+    button.setAttribute("aria-label",[s.id,"Лидер "+leader,"Готовы "+readiness,label,loadSummary(latest)].join(" · "));
   });
-  if (large) {
-    for (const [level,count] of Object.entries(totals)) {
-      $(level+"-count").textContent = count;
-      if (level !== "healthy") $(level+"-next").disabled = !count;
-    }
-    showPreview(previewIndex);
+  for (const [level,count] of Object.entries(totals)) {
+    $(level+"-count").textContent = count;
+    if (level !== "healthy") $(level+"-next").disabled = !count;
   }
-  $("counts").textContent = `Узлов ${nodes.filter(n => n.running).length}/${nodes.length} · Кворум ${availableShards}/${state.shards.length} · Реплик ${ready}/${replicas}`;
-  $("topology-title").textContent = large ? "Шард "+shard.id : shard.id;
+  $("counts").textContent = `Узлов ${nodes.filter(n => n.running).length}/${nodes.length} · Шардов с кворумом ${availableShards}/${state.shards.length} · Реплик ${ready}/${replicas}`;
+  $("topology-title").textContent = shard.id;
   $("load-title").textContent = "Нагрузка · "+shard.id;
   $("sample-key").textContent = "Ключ для "+shard.id;
   const quorum = hasQuorum(shard);
-  $("quorum").textContent = quorum ? `Для записи · ${majority(shard)} из ${shard.replicas.length}` : quorum === null ? "Нет статуса Raft" : "Нет кворума";
+  $("quorum").textContent = quorumLabel(shard,quorum);
   $("quorum").className = "pill "+(quorum ? "good" : quorum === false ? "bad" : "");
   $("connections").textContent = state.direct_peers ? "Изоляция недоступна: узлы соединены напрямую" : "Остановка и изоляция действуют на весь узел";
   const n = nodes[selected], r = shard.replicas.find(r => r.node === selected);
   $("selected").textContent = n.name;
   $("node-info").textContent = !n.running ? "Процесс остановлен" : !r ? "Без реплики "+shard.id : r.ready ? "Применено "+r.offset.toLocaleString("ru-RU")+" Б" : "Ожидание готовности";
-  $("power").textContent = n.running ? "Остановить узел" : "Запустить узел";
+  $("power").textContent = powerLabel(n,state.shards.filter(s => s.replicas.some(r => r.node === selected)).length === 1);
   $("power").className = n.running ? "danger" : "primary";
   $("network").textContent = state.direct_peers ? "Изоляция недоступна" : n.isolated ? "Вернуть в сеть" : "Изолировать узел";
   const latest = shard.history?.at(-1);
@@ -446,8 +451,21 @@ async function refresh() {
     if (version !== refreshVersion) return;
     // A restart on the same UI port can load a different manifest.
     if (state && topologyKey(next) !== topologyKey(state)) {
-      location.reload();
-      return;
+      const growing = state.final_demo && next.final_demo &&
+        next.nodes.length > state.nodes.length &&
+        state.nodes.every((n,i) => n.name === next.nodes[i].name) &&
+        state.shards.length === next.shards.length &&
+        state.shards.every((s,i) => s.id === next.shards[i].id);
+      if (!growing) {
+        location.reload();
+        return;
+      }
+      visibility.disconnect();
+      visibleGraphs.clear();
+      for (const graph of graphs) graph.panel.remove();
+      for (const button of shardButtons) button.remove();
+      graphs.length = shardButtons.length = 0;
+      replicaTable.reset();
     }
     state = next; online = true;
   } catch {
@@ -460,7 +478,7 @@ async function refresh() {
 async function action(body) {
   const response = await fetch("/api/action",{
     method:"POST",headers:{"Content-Type":"application/json"},
-    body:JSON.stringify(body),signal:AbortSignal.timeout(5000)
+    body:JSON.stringify(body),signal:AbortSignal.timeout(state.attached && ["kill","start"].includes(body.action) ? 16000 : 5000)
   });
   if (!response.ok) throw Error((await response.text()).trim());
   return response.json();
@@ -516,12 +534,12 @@ async function inspect(write) {
       try {
         await action({action:"write",key,value});
         expectedKey = key; expectedValue = value;
-        $("result").textContent = "Запись подтверждена. Сравнение реплик обновляется.";
+        $("result").textContent = state.attached ? "Запись подтверждена." : "Запись подтверждена. Сравнение реплик обновляется.";
       } catch (error) {
-        $("result").textContent = "Подтверждение не получено. Проверьте значения реплик.";
+        $("result").textContent = state.attached ? "Подтверждение не получено. Проверьте значение ключа." : "Подтверждение не получено. Проверьте значения реплик.";
         throw error;
       }
-    } else $("result").textContent = "Значения реплик · "+clock.format(new Date())+" UTC";
+    } else $("result").textContent = (state.attached ? "Чтение через proxy" : "Значения реплик")+" · "+clock.format(new Date())+" UTC";
     await readKey(key,true);
   });
 }
@@ -560,7 +578,7 @@ $("load").onclick = () => {
 $("key").oninput = () => {
   clearTimeout(routeTimer); readVersion++; watchedKey = "";
   $("key-route").textContent = "Определение шарда…"; $("readings").replaceChildren();
-  $("result").textContent = "Прочитайте ключ, чтобы сравнить реплики.";
+  $("result").textContent = state?.attached ? "Прочитайте ключ через proxy." : "Прочитайте ключ, чтобы сравнить реплики.";
   routeTimer = setTimeout(resolveKey,150);
 };
 $("sample-key").onclick = () => { $("key").value = group().key; $("key").oninput(); };
@@ -573,7 +591,7 @@ async function poll() {
   if (location.hash !== "#replicas" && online && !pending && watchedKey && $("watch").checked) {
     try { await readKey(watchedKey,false); } catch { /* The next poll retries the read. */ }
   }
-  setTimeout(poll,700);
+  setTimeout(poll,state?.dashboard?.operation?.phase === "RUNNING" ? 200 : 700);
 }
 function changeView() {
   const table = location.hash === "#replicas";
@@ -583,6 +601,7 @@ function changeView() {
     if (document.fullscreenElement) document.exitFullscreen();
   }
   display();
+  if (!table && state) selectShard(selectedShard);
 }
 window.addEventListener("hashchange",changeView);
 changeView();

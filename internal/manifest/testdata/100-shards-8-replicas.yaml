@@ -1,0 +1,30 @@
+version: 1
+cluster_id: final-100x8
+single_host: true
+shard_count: 100
+engines_per_node: 10
+
+defaults:
+  listen_host: 127.0.0.1
+  repl_port: 25001
+  engine_port: 26000
+  metrics_port: 28000
+  data_dir: "wal/{node_id}/{shard_id}"
+  restart_delay: 1s
+  shutdown_timeout: 2s
+
+engine_builds:
+  stable:
+    command: [kv-engine, --host, "{listen_host}", --port, "{engine_port}", --metrics-listen, "{metrics_listen_addr}"]
+
+shards:
+  build: stable
+  columns:
+    a: {}
+    b: {}
+    c: {}
+    d: {}
+    e: {}
+    f: {}
+    g: {}
+    h: {}

@@ -68,9 +68,9 @@ func TestPendingPromotionRequiresConfirmedRevision(t *testing.T) {
 	t.Setenv("KVCTL_HOME", t.TempDir())
 	store, err := NewStore()
 	require.NoError(t, err)
-	base, err := manifest.Load("../../examples/docker/cluster.yaml")
+	base, err := manifest.Load("../../examples/base.yaml")
 	require.NoError(t, err)
-	next, err := manifest.Load("../../examples/docker/selected.yaml")
+	next, err := manifest.Load("../../examples/selected.yaml")
 	require.NoError(t, err)
 	require.NoError(t, store.withProject(t.Context(), base.ClusterID, true, func(p *project) error {
 		p.docker.Owner = "11111111111111111111111111111111"
@@ -98,6 +98,51 @@ func TestPendingPromotionRequiresConfirmedRevision(t *testing.T) {
 		require.Equal(t, next.Revision(), current.Revision())
 		_, err = p.root.Stat(pendingFile)
 		require.True(t, os.IsNotExist(err))
+		return nil
+	}))
+}
+
+func TestCompletedColumnPromotesComposeAndCurrentTogether(t *testing.T) {
+	t.Setenv("KVCTL_HOME", t.TempDir())
+	store, err := NewStore()
+	require.NoError(t, err)
+	current, err := manifest.Load("../../examples/column.yaml")
+	require.NoError(t, err)
+	target, err := manifest.Load("../../examples/with-d.yaml")
+	require.NoError(t, err)
+	require.NoError(t, store.withProject(t.Context(), current.ClusterID, true, func(p *project) error {
+		p.docker.Owner = "11111111111111111111111111111111"
+		options := docker.Options{Context: t.TempDir()}.WithDefaults()
+		baseCompose, err := docker.Render(current, options)
+		require.NoError(t, err)
+		require.NoError(t, p.initialize(current, options, baseCompose, "test-token"))
+		data, err := target.ExpandedYAML()
+		require.NoError(t, err)
+		require.NoError(t, p.write(pendingFile, data, 0644))
+		p.state.PendingRevision = target.Revision()
+		require.NoError(t, p.save())
+		old := &replv1.GetManifestStatusResponse{CurrentRevision: current.Revision(),
+			Operation: &replv1.ManifestOperation{Revision: target.Revision(), Generation: 3, Phase: running}}
+		m, err := p.reconcile(current, old)
+		require.NoError(t, err)
+		require.Equal(t, current.Revision(), m.Revision())
+		compose, err := p.root.ReadFile("compose.yaml")
+		require.NoError(t, err)
+		require.Equal(t, baseCompose, compose)
+
+		old.CurrentRevision, old.Operation.Phase = target.Revision(), completed
+		m, err = p.reconcile(current, old)
+		require.NoError(t, err)
+		require.Equal(t, target.Revision(), m.Revision())
+		compose, err = p.root.ReadFile("compose.yaml")
+		require.NoError(t, err)
+		expected, err := docker.Render(target, options)
+		require.NoError(t, err)
+		require.Equal(t, expected, compose)
+		saved, err := p.load()
+		require.NoError(t, err)
+		require.Equal(t, target.Revision(), saved.CurrentRevision)
+		require.Empty(t, saved.PendingRevision)
 		return nil
 	}))
 }

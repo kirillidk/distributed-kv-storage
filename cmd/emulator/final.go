@@ -22,26 +22,31 @@ import (
 
 	kvv1 "github.com/kirillidk/distributed-kv-storage/api/gen/go/kv/v1"
 	replv1 "github.com/kirillidk/distributed-kv-storage/api/gen/go/repl/v1"
+	"github.com/kirillidk/distributed-kv-storage/api/manifestauth"
 	"github.com/kirillidk/distributed-kv-storage/internal/manifest"
 	health "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
-const manifestTokenEnv = "REPL_MANIFEST_TOKEN"
+const manifestTokenEnv = manifestauth.TokenEnv
 
 type replicaID struct {
 	node, shard string
 }
 
 type finalDemo struct {
-	statAddress  string
-	dataDir      string
-	base         *manifest.Manifest
-	layout       string
-	metricsAddrs map[replicaID]string
-	columns      map[replicaID]string
-	profiles     map[replicaID]map[string]string
-	revisions    map[string]map[replicaID]string
+	startupTimeout time.Duration
+	column         *manifest.ColumnAdditionPlan
+	stat           *demoProcess
+	statAddress    string
+	dataDir        string
+	base           *manifest.Manifest
+	layout         string
+	metricsAddrs   map[replicaID]string
+	metricsURL     func(replicaID) string
+	columns        map[replicaID]string
+	builds         map[replicaID]map[string]string
+	revisions      map[string]map[replicaID]string
 }
 
 func (d *finalDemo) configure(path string, options *clusterOptions) error {
@@ -56,65 +61,56 @@ func (d *finalDemo) configure(path string, options *clusterOptions) error {
 	d.base, d.layout = base, base.TopologyRevision()
 	d.metricsAddrs = make(map[replicaID]string)
 	d.columns = make(map[replicaID]string)
-	d.profiles = make(map[replicaID]map[string]string)
-	if len(base.Nodes) != 3 || len(base.Shards) != 3 {
-		return errors.New("final demo requires three nodes and three shards")
+	d.builds = make(map[replicaID]map[string]string)
+	if len(base.Shards) != 3 {
+		return errors.New("final demo requires three shards")
 	}
 	for _, shard := range base.Shards {
 		if len(shard.Replicas) != 3 {
 			return fmt.Errorf("final demo requires three replicas of %s", shard.ID)
 		}
 	}
-
 	d.revisions = make(map[string]map[replicaID]string)
 	options.endpoints = []string{options.proxyAddress, d.statAddress}
 	metrics := make(map[string]replicaID)
-	for _, filename := range []string{path, filepath.Join(filepath.Dir(path), "selected.yaml"), filepath.Join(filepath.Dir(path), "column.yaml")} {
+	dir := filepath.Dir(path)
+	files := []string{path, filepath.Join(dir, "selected.yaml"), filepath.Join(dir, "column.yaml")}
+	candidate := filepath.Join(dir, "with-d.yaml")
+	if _, err := os.Stat(candidate); err == nil {
+		files = append(files, candidate)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for _, filename := range files {
 		m, err := manifest.Load(filename)
 		if err != nil {
 			return err
 		}
-		if _, err := manifest.Plan(base, m); err != nil {
+		if filename == candidate {
+			column, err := manifest.Load(files[2])
+			if err != nil {
+				return err
+			}
+			d.column, err = manifest.ColumnAddition(column, m)
+			if err != nil {
+				return err
+			}
+			for _, node := range d.column.Nodes {
+				if node.Repl.ConnectAddr != node.Repl.ListenAddr {
+					return errors.New("demo learner requires a local repl address")
+				}
+				options.endpoints = append(options.endpoints, node.Repl.ConnectAddr)
+			}
+			for _, add := range d.column.Added {
+				options.endpoints = append(options.endpoints, add.Replica.Engine.ConnectAddr)
+			}
+			options.column = m
+		} else if _, err := manifest.Plan(base, m); err != nil {
 			return fmt.Errorf("final demo manifest %s: %w", filename, err)
 		}
-		engines := make(map[replicaID]string)
-		for _, shard := range m.Shards {
-			for _, r := range shard.Replicas {
-				id := replicaID{r.NodeID, shard.ID}
-				engines[id] = r.Engine.Revision()
-				d.columns[id] = r.Column()
-				if d.profiles[id] == nil {
-					d.profiles[id] = make(map[string]string)
-				}
-				d.profiles[id][engines[id]] = finalProfile(r.Engine.Command)
-				for i, arg := range r.Engine.Command[:len(r.Engine.Command)-1] {
-					if arg != "--metrics-listen" {
-						continue
-					}
-					addr := r.Engine.Command[i+1]
-					_, port, err := net.SplitHostPort(addr)
-					if err != nil {
-						return fmt.Errorf("replica %s/%s metrics: %w", id.node, id.shard, err)
-					}
-					if port == "0" {
-						continue
-					}
-					if existing := d.metricsAddrs[id]; existing != "" && existing != addr {
-						return fmt.Errorf("final demo metrics endpoint changed for %s/%s", id.node, id.shard)
-					}
-					d.metricsAddrs[id] = addr
-					if other, exists := metrics[addr]; exists {
-						if other != id {
-							return fmt.Errorf("final demo replicas share metrics endpoint %s", addr)
-						}
-						continue
-					}
-					metrics[addr] = id
-					options.endpoints = append(options.endpoints, addr)
-				}
-			}
+		if err := d.register(m, options, metrics); err != nil {
+			return err
 		}
-		d.revisions[m.Revision()] = engines
 	}
 
 	if err := os.MkdirAll(d.dataDir, 0700); err != nil {
@@ -125,11 +121,59 @@ func (d *finalDemo) configure(path string, options *clusterOptions) error {
 	return err
 }
 
-// The known examples pair these flag values with named engine profiles.
+func (d *finalDemo) register(m *manifest.Manifest, options *clusterOptions, metrics map[string]replicaID) error {
+	engines := make(map[replicaID]string)
+	for _, shard := range m.Shards {
+		for _, r := range shard.Replicas {
+			id := replicaID{r.NodeID, shard.ID}
+			engines[id] = r.Engine.Revision()
+			d.columns[id] = r.Column()
+			if d.builds[id] == nil {
+				d.builds[id] = make(map[string]string)
+			}
+			d.builds[id][engines[id]] = finalBuild(r.Engine.Command)
+			for i, arg := range r.Engine.Command {
+				if i+1 == len(r.Engine.Command) {
+					break
+				}
+				if arg != "--metrics-listen" {
+					continue
+				}
+				addr := r.Engine.Command[i+1]
+				_, port, err := net.SplitHostPort(addr)
+				if err != nil {
+					return fmt.Errorf("replica %s/%s metrics: %w", id.node, id.shard, err)
+				}
+				if port == "0" {
+					continue
+				}
+				if existing := d.metricsAddrs[id]; existing != "" && existing != addr {
+					return fmt.Errorf("final demo metrics endpoint changed for %s/%s", id.node, id.shard)
+				}
+				d.metricsAddrs[id] = addr
+				if other, exists := metrics[addr]; exists {
+					if other != id {
+						return fmt.Errorf("final demo replicas share metrics endpoint %s", addr)
+					}
+					continue
+				}
+				metrics[addr] = id
+				options.endpoints = append(options.endpoints, addr)
+			}
+		}
+	}
+	d.revisions[m.Revision()] = engines
+	return nil
+}
+
+// The known examples pair these flag values with named engine builds.
 // Resolve the label for each replica's expanded revision at startup.
-func finalProfile(command []string) string {
+func finalBuild(command []string) string {
 	var limit, compression string
-	for i, arg := range command[:len(command)-1] {
+	for i, arg := range command {
+		if i+1 == len(command) {
+			break
+		}
 		switch arg {
 		case "--memory-limit-mib":
 			limit = command[i+1]
@@ -141,7 +185,7 @@ func finalProfile(command []string) string {
 	case limit == "64" && compression == "none":
 		return "small"
 	case limit == "128" && compression == "none":
-		return "standard"
+		return "stable"
 	case limit == "128" && compression == "flate":
 		return "compressed"
 	default:
@@ -239,8 +283,12 @@ func (p *demoProcess) stop() {
 	}
 }
 
-func (d *finalDemo) waitReady(ctx context.Context, c *cluster, proxy, stat *demoProcess) (*replv1.GetManifestStatusResponse, error) {
-	wait, cancel := context.WithTimeout(ctx, 45*time.Second)
+func (d *finalDemo) waitReady(ctx context.Context, c *cluster, proxy *demoProcess) (*replv1.GetManifestStatusResponse, error) {
+	timeout := d.startupTimeout
+	if timeout == 0 {
+		timeout = 45 * time.Second
+	}
+	wait, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	client := &http.Client{Timeout: time.Second}
 	defer client.CloseIdleConnections()
@@ -250,8 +298,8 @@ func (d *finalDemo) waitReady(ctx context.Context, c *cluster, proxy, stat *demo
 		select {
 		case <-proxy.done:
 			return nil, proxy.exitError()
-		case <-stat.done:
-			return nil, stat.exitError()
+		case <-d.stat.done:
+			return nil, d.stat.exitError()
 		case <-wait.Done():
 			return nil, fmt.Errorf("final demo readiness: %w (last check: %v)", wait.Err(), last)
 		default:
@@ -271,11 +319,16 @@ func (d *finalDemo) waitReady(ctx context.Context, c *cluster, proxy, stat *demo
 		if err != nil || status.GetStatus() != health.HealthCheckResponse_SERVING {
 			last = fmt.Errorf("proxy %s health is %s: %v", c.proxyAddress, status.GetStatus(), err)
 		} else {
+			if err := d.expandIfRequested(wait, c); err != nil {
+				return nil, err
+			}
 			state, err := d.readyState(wait, client)
 			if err == nil {
 				return state, nil
 			}
-			last = err
+			if wait.Err() == nil {
+				last = err
+			}
 		}
 		timer := time.NewTimer(100 * time.Millisecond)
 		select {
@@ -402,7 +455,8 @@ func (d *finalDemo) printReady(host string, state *replv1.GetManifestStatusRespo
 	if op := state.GetOperation(); op.GetPhase() == replv1.ManifestOperationPhase_MANIFEST_OPERATION_PHASE_FAILED {
 		log.Printf("Rollout failed on %s/%s: %s. Inspect http://%s/#replicas and retry the same apply", op.GetFailedNodeId(), op.GetFailedShardId(), op.GetError(), host)
 	} else {
-		log.Printf("Final demo ready (9/9 replicas): http://%s/#replicas", host)
+		n := len(d.revisions[state.CurrentRevision])
+		log.Printf("Final demo ready (%d/%d replicas): http://%s/#replicas", n, n, host)
 	}
 	log.Printf("clusterstat: http://%s/", d.statAddress)
 	log.Printf("Current manifest revision %s", state.GetCurrentRevision())

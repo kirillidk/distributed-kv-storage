@@ -11,12 +11,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	replv1 "github.com/kirillidk/distributed-kv-storage/api/gen/go/repl/v1"
+	"github.com/kirillidk/distributed-kv-storage/api/manifestauth"
 	"github.com/kirillidk/distributed-kv-storage/internal/manifest"
 	raftv1 "github.com/kirillidk/distributed-kv-storage/internal/repl/gen/go/repl/raft/v1"
 	"google.golang.org/grpc"
@@ -26,12 +28,58 @@ import (
 
 // Run serves one gRPC address and restores the node's accepted manifest state.
 func Run(ctx context.Context, topology *manifest.Manifest, nodeID, stateDir, token string, logger *slog.Logger) error {
-	state, err := openManifestState(stateDir, topology, nodeID)
+	return RunWithColumn(ctx, topology, nil, "", nodeID, stateDir, token, logger)
+}
+
+func RunWithColumn(ctx context.Context, topology, column *manifest.Manifest, watchPath, nodeID, stateDir, token string, logger *slog.Logger) error {
+	var candidate *manifest.ColumnAdditionPlan
+	if column != nil {
+		plan, err := manifest.ColumnTopology(topology, column)
+		if err != nil {
+			return err
+		}
+		candidate = plan
+	}
+	if candidate == nil && watchPath != "" {
+		snapshot, err := manifest.Load(watchPath)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if snapshot != nil && snapshot.TopologyRevision() != topology.TopologyRevision() {
+			candidate, err = manifest.ColumnTopology(topology, snapshot)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	state, err := openManifestState(stateDir, topology, nodeID, candidate)
 	if err != nil {
 		return err
 	}
 	defer state.lock.Close()
+	defer watchManifest(ctx, topology, watchPath, nodeID, state, logger)()
+
 	return runNode(ctx, topology, nodeID, logger, nil, state, token)
+}
+
+func watchManifest(ctx context.Context, topology *manifest.Manifest, path, nodeID string, state *manifestState, logger *slog.Logger) func() {
+	if path == "" || state == nil || nodeID == topology.Coordinator() {
+		return func() {}
+	}
+	watch, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := manifest.WatchColumns(watch, topology, path, func(plan *manifest.ColumnAdditionPlan) error {
+			state.mu.Lock()
+			state.column = plan
+			state.mu.Unlock()
+			return nil
+		}); err != nil {
+			logger.Error("watch manifest", "error", err)
+		}
+	}()
+	return func() { cancel(); <-done }
 }
 
 type LearnerPeer struct {
@@ -59,7 +107,21 @@ func RunLearner(ctx context.Context, config LearnerConfig, token string, logger 
 	return runNodeOptions(ctx, topology, config.NodeID, logger, nil, nil, token, config.Voters, nil, true)
 }
 
-func RunLearnerManifest(ctx context.Context, topology *manifest.Manifest, nodeID, token string, logger *slog.Logger) error {
+func RunLearnerManifest(ctx context.Context, topology *manifest.Manifest, nodeID, stateDir, token string, logger *slog.Logger) error {
+	return RunWatchingLearner(ctx, topology, "", nodeID, stateDir, token, logger)
+}
+
+func RunWatchingLearner(ctx context.Context, topology *manifest.Manifest, watchPath, nodeID, stateDir, token string, logger *slog.Logger) error {
+	var state *manifestState
+	if stateDir != "" {
+		var err error
+		state, err = openManifestState(stateDir, topology, nodeID, nil)
+		if err != nil {
+			return err
+		}
+		defer state.lock.Close()
+	}
+	defer watchManifest(ctx, topology, watchPath, nodeID, state, logger)()
 	voters := make(map[string][]string)
 	for _, shard := range topology.Shards {
 		for _, replica := range shard.Replicas {
@@ -68,7 +130,7 @@ func RunLearnerManifest(ctx context.Context, topology *manifest.Manifest, nodeID
 			}
 		}
 	}
-	return runNodeOptions(ctx, topology, nodeID, logger, nil, nil, token, nil, voters, true)
+	return runNodeOptions(ctx, topology, nodeID, logger, nil, state, token, nil, voters, true)
 }
 
 func runOnListener(ctx context.Context, topology *manifest.Manifest, nodeID string, logger *slog.Logger, listener net.Listener) error {
@@ -79,11 +141,32 @@ func runNode(ctx context.Context, topology *manifest.Manifest, nodeID string, lo
 	return runNodeOptions(ctx, topology, nodeID, logger, listener, state, token, nil, nil, false)
 }
 
+// A local bench can scale timing uniformly when many Raft groups share one host.
+func configuredRaftTiming() (raftTiming, error) {
+	timing := defaultRaftTiming
+	if value := os.Getenv("REPL_RAFT_TIME_SCALE"); value != "" {
+		scale, err := strconv.Atoi(value)
+		if err != nil || scale < 1 || scale > 20 {
+			return timing, fmt.Errorf("REPL_RAFT_TIME_SCALE must be an integer from 1 to 20")
+		}
+		multiplier := time.Duration(scale)
+		timing.electionMin *= multiplier
+		timing.electionMax *= multiplier
+		timing.heartbeat *= multiplier
+		timing.rpcTimeout *= multiplier
+	}
+	return timing, nil
+}
+
 func runNodeOptions(ctx context.Context, topology *manifest.Manifest, nodeID string, logger *slog.Logger, listener net.Listener, state *manifestState, token string, initialVoters []string, initialVotersByShard map[string][]string, learner bool) (runErr error) {
 	if listener != nil {
 		defer listener.Close()
 	}
 	node, err := topology.FindNode(nodeID)
+	if err != nil {
+		return err
+	}
+	timing, err := configuredRaftTiming()
 	if err != nil {
 		return err
 	}
@@ -139,7 +222,6 @@ func runNodeOptions(ctx context.Context, topology *manifest.Manifest, nodeID str
 		replica := &replicaRuntime{
 			placement:            placement,
 			replAddr:             node.Repl.ConnectAddr,
-			learner:              learner,
 			initialVoters:        slices.Clone(initialVoters),
 			initialVotersByShard: initialVotersByShard,
 			logger:               logger.With("shard_id", id),
@@ -153,7 +235,7 @@ func runNodeOptions(ctx context.Context, topology *manifest.Manifest, nodeID str
 			replica.manifestState = state
 			replica.control.want = state.data.Engines[id]
 		}
-		if err := replica.open(peerConns); err != nil {
+		if err := replica.open(peerConns, timing); err != nil {
 			return fmt.Errorf("open replica of shard %q: %w", id, err)
 		}
 		if replica.control.want.Updating && !replica.raft.soloVoterLocked() {
@@ -255,7 +337,7 @@ func (r *replicaRuntime) waitToRestart(ctx context.Context, command []string) {
 func (r *replicaRuntime) runEngine(ctx context.Context, engine manifest.Engine) bool {
 	cmd := exec.Command(engine.Command[0], engine.Command[1:]...)
 	shard := r.placement.Shard
-	env := slices.DeleteFunc(os.Environ(), func(s string) bool { return strings.HasPrefix(s, ManifestTokenEnv+"=") })
+	env := slices.DeleteFunc(os.Environ(), func(s string) bool { return strings.HasPrefix(s, manifestauth.TokenEnv+"=") })
 	cmd.Env = append(env,
 		"REPL_CONNECT_ADDR="+r.replAddr,
 		"KV_CLUSTER_ID="+shard.ClusterID,

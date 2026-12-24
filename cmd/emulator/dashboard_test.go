@@ -55,3 +55,18 @@ func TestBrowseErrorDoesNotExposeDetails(t *testing.T) {
 	require.Equal(t, "Ошибка авторизации или доступа", browseError("rpc error: code = Unauthenticated desc = token /tmp/private"))
 	require.NotContains(t, browseError("some secret path /tmp/private"), "/tmp/private")
 }
+
+func TestAttachedOverviewUsesShardStatus(t *testing.T) {
+	c := &cluster{nodes: []node{{nodeState: nodeState{Name: "a"}}},
+		shards: []*shard{{ID: "s1", Replicas: []*replica{{}}}, {ID: "s2", Replicas: []*replica{{}}}}}
+	view := &demoView{Replicas: map[string]map[string]replicaView{
+		"a": {"s1": {Ready: true, LeaderID: "a", HasQuorum: true, Applied: 42}, "s2": {Ready: true, LeaderID: "b", Applied: 7}},
+	}}
+	c.updateAttachedReplicas(view)
+	require.True(t, c.nodes[0].Running)
+	require.Equal(t, replicaState{Ready: true, Leader: true, Offset: 42}, c.shards[0].Replicas[0].replicaState)
+	require.Equal(t, replicaState{Ready: true, Offset: 7}, c.shards[1].Replicas[0].replicaState)
+	c.updateAttachedReplicas(&demoView{})
+	require.False(t, c.nodes[0].Running)
+	require.Equal(t, replicaState{}, c.shards[0].Replicas[0].replicaState)
+}

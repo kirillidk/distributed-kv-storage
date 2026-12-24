@@ -64,7 +64,14 @@ func (p *project) manifestStatus(ctx context.Context, m *manifest.Manifest, node
 	if err := protojson.Unmarshal(data, result); err != nil {
 		return nil, err
 	}
-	if result.GetNodeId() != node || result.GetTopologyRevision() != m.TopologyRevision() {
+	layout := result.GetTopologyRevision()
+	validLayout := layout == m.TopologyRevision()
+	if !validLayout && p.state.PendingRevision != "" {
+		if pending, err := p.manifest(pendingFile); err == nil {
+			validLayout = pending.Revision() == p.state.PendingRevision && pending.TopologyRevision() == layout
+		}
+	}
+	if result.GetNodeId() != node || !validLayout {
 		return nil, fmt.Errorf("clusterstat status for %q has an unexpected node ID or topology", node)
 	}
 	return result, nil

@@ -32,6 +32,8 @@ func main() {
 func run(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("grpc-proxy", flag.ContinueOnError)
 	manifestPath := flags.String("manifest", "", "path to the cluster YAML manifest")
+	watchPath := flags.String("watch-manifest", "", "local controller topology snapshot")
+	columnPath := flags.String("column-manifest", "", "trusted candidate for a single column expansion")
 	listenAddr := flags.String("listen", "127.0.0.1:9000", "gRPC listen address")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -43,7 +45,7 @@ func run(ctx context.Context, args []string) error {
 		return errors.New("usage: grpc-proxy --manifest PATH [--listen HOST:PORT]")
 	}
 
-	proxy, err := grpcproxy.NewServer(*manifestPath)
+	proxy, err := grpcproxy.NewWatchingServer(*manifestPath, *columnPath, *watchPath)
 	if err != nil {
 		return err
 	}

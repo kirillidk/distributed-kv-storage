@@ -7,12 +7,14 @@ option go_package = "github.com/kirillidk/distributed-kv-storage/api/gen/go/repl
 // ReplAdminService exposes diagnostics and coordinates engine rollouts.
 service ReplAdminService {
   rpc ReadLogs(ReadLogsRequest) returns (ReadLogsResponse);
+  // Authenticated, read-only comparison against the coordinator's applied state.
+  rpc PreviewManifest(PreviewManifestRequest) returns (PreviewManifestResponse);
   rpc ApplyManifest(ApplyManifestRequest) returns (ApplyManifestResponse);
   rpc GetManifestStatus(GetManifestStatusRequest) returns (GetManifestStatusResponse);
   rpc ReplaceEngine(ReplaceEngineRequest) returns (ReplaceEngineResponse);
   rpc TransferShardLeadership(TransferShardLeadershipRequest) returns (TransferShardLeadershipResponse);
   rpc JoinShard(JoinShardRequest) returns (JoinShardResponse);
-  rpc GetJoinStatus(GetJoinStatusRequest) returns (JoinShardResponse);
+  rpc GetJoinStatus(GetJoinStatusRequest) returns (GetJoinStatusResponse);
 }
 
 // JoinShard is the small, authenticated control plane used by the next
@@ -69,6 +71,31 @@ message JoinShardResponse {
   string reason = 7;
 }
 
+// Keep the original JoinShardResponse field numbers for existing clients.
+message GetJoinStatusResponse {
+  string operation_id = 1;
+  JoinPhase phase = 2;
+  JoinReplicaStatus target = 3;
+  uint64 catchup_index = 4;
+  uint64 catchup_offset = 5;
+  string leader_id = 6;
+  string reason = 7;
+}
+
+message PreviewManifestRequest {
+  string cluster_id = 1;
+  bytes desired_manifest = 2;
+}
+
+message PreviewManifestResponse {
+  string node_id = 1;
+  string current_revision = 2;
+  uint64 generation = 3;
+  string diff = 4;
+  // Present only when this target has already been accepted but is unfinished.
+  ManifestOperation pending = 5;
+}
+
 message ApplyManifestRequest {
   string cluster_id = 1;
   string expected_revision = 2;
@@ -112,6 +139,7 @@ message ManifestOperation {
   string failed_shard_id = 6;
   string failed_node_id = 7;
   string error = 8;
+  map<string, JoinPhase> shard_joins = 9;
 }
 
 message ManifestReplicaStatus {
@@ -129,6 +157,8 @@ message ManifestReplicaStatus {
   string leader_id = 12;
   // True on a running leader with recent acknowledgments from a majority.
   bool has_quorum = 13;
+  repeated string committed_voters = 14;
+  bool joint = 15;
 }
 
 message ReplaceEngineRequest {

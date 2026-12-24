@@ -12,13 +12,13 @@ defaults:
   restart_delay: 1s
   shutdown_timeout: 1s
 
-engine_profiles:
+engine_builds:
   local:
     command: [kv-engine, --host, "{listen_host}", --port, "{engine_port}", --metrics-listen, "{metrics_listen_addr}"]
 
 shard_sets:
   - ids: {prefix: s, count: 160}
-    profile: local
+    build: local
     columns:
       a: {}
       b: {}

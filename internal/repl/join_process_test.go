@@ -13,6 +13,7 @@ import (
 	enginev1 "github.com/kirillidk/distributed-kv-storage/api/gen/go/engine/v1"
 	kvv1 "github.com/kirillidk/distributed-kv-storage/api/gen/go/kv/v1"
 	replv1 "github.com/kirillidk/distributed-kv-storage/api/gen/go/repl/v1"
+	"github.com/kirillidk/distributed-kv-storage/api/manifestauth"
 	"github.com/kirillidk/distributed-kv-storage/internal/manifest"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -63,7 +64,7 @@ shards:
 	require.NoError(t, os.WriteFile(manifestPath, []byte(manifestText), 0600))
 	m, err := manifest.Load(manifestPath)
 	require.NoError(t, err)
-	t.Setenv(ManifestTokenEnv, "join-process-token")
+	t.Setenv(manifestauth.TokenEnv, "join-process-token")
 	start := func(args ...string) *rolloutProcess { return startRolloutProcess(t, replBin, args...) }
 	baseArgs := func(id string) []string {
 		return []string{"--manifest", manifestPath, "--node-id", id, "--state-dir", filepath.Join(dir, "state")}
@@ -151,7 +152,7 @@ shards:
 	req := &replv1.JoinShardRequest{ClusterId: m.ClusterID, ShardId: "main", OperationId: "join-d-1", Revision: m.Revision(),
 		SourceVoters: source, NodeId: "d", ReplAddress: dRepl, EngineAddress: dEngine, DataDir: dirD,
 		EngineCommand: []string{engineBin}, SourceNodeIds: source, SourceReplAddresses: []string{addresses[0], addresses[1], addresses[2]}}
-	signed, err := signedManifestContext(ctx, ManifestTokenEnvValue(), replv1.ReplAdminService_JoinShard_FullMethodName, req)
+	signed, err := manifestauth.Sign(ctx, ManifestTokenEnvValue(), replv1.ReplAdminService_JoinShard_FullMethodName, req)
 	require.NoError(t, err)
 	response, err := leaderClient.JoinShard(signed, req)
 	require.NoError(t, err)
@@ -160,9 +161,9 @@ shards:
 	require.Positive(t, response.CatchupOffset)
 	set("during-d", "in-flight")
 	statusRequest := &replv1.GetJoinStatusRequest{ClusterId: m.ClusterID, ShardId: "main", OperationId: req.OperationId, NodeId: "d"}
-	var joined *replv1.JoinShardResponse
+	var joined *replv1.GetJoinStatusResponse
 	wait(func() bool {
-		signed, _ := signedManifestContext(ctx, ManifestTokenEnvValue(), replv1.ReplAdminService_GetJoinStatus_FullMethodName, statusRequest)
+		signed, _ := manifestauth.Sign(ctx, ManifestTokenEnvValue(), replv1.ReplAdminService_GetJoinStatus_FullMethodName, statusRequest)
 		response, err := leaderClient.GetJoinStatus(signed, statusRequest)
 		if err == nil && response.Phase == replv1.JoinPhase_JOIN_PHASE_COMPLETED {
 			joined = response
@@ -179,7 +180,7 @@ shards:
 	require.GreaterOrEqual(t, joined.Target.RaftIndex, response.CatchupIndex)
 	require.True(t, readD("before-a", "one"))
 	require.True(t, readD("before-b", "two"))
-	signed, err = signedManifestContext(ctx, ManifestTokenEnvValue(), replv1.ReplAdminService_JoinShard_FullMethodName, req)
+	signed, err = manifestauth.Sign(ctx, ManifestTokenEnvValue(), replv1.ReplAdminService_JoinShard_FullMethodName, req)
 	require.NoError(t, err)
 	repeated, err := leaderClient.JoinShard(signed, req)
 	require.NoError(t, err)
@@ -203,7 +204,7 @@ shards:
 		after := localD()
 		return after.GetReady() && after.GetPid() > 0 && after.Pid != before.Pid && allValuesOnD()
 	})
-	signed, err = signedManifestContext(ctx, ManifestTokenEnvValue(), replv1.ReplAdminService_JoinShard_FullMethodName, req)
+	signed, err = manifestauth.Sign(ctx, ManifestTokenEnvValue(), replv1.ReplAdminService_JoinShard_FullMethodName, req)
 	require.NoError(t, err)
 	repeated, err = leaderClient.JoinShard(signed, req)
 	require.NoError(t, err)

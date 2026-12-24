@@ -26,23 +26,25 @@ type engineMetrics struct {
 }
 
 type replicaView struct {
-	NodeID      string         `json:"node_id"`
-	ShardID     string         `json:"shard_id"`
-	ColumnID    string         `json:"column_id"`
-	PID         int64          `json:"pid,string"`
-	Revision    string         `json:"engine_revision"`
-	Generation  uint64         `json:"generation,string"`
-	Ready       bool           `json:"ready"`
-	Term        uint64         `json:"term,string"`
-	LeaderID    string         `json:"leader_id"`
-	HasQuorum   bool           `json:"has_quorum"`
-	Applied     uint64         `json:"applied_offset,string"`
-	Commit      uint64         `json:"commit_offset,string"`
-	Recovery    uint64         `json:"recovery_offset,string"`
-	Error       string         `json:"error,omitempty"`
-	Profile     string         `json:"profile"`
-	WantProfile string         `json:"expected_profile"`
-	Metrics     *engineMetrics `json:"metrics"`
+	Voters     int            `json:"voters"`
+	Joint      bool           `json:"joint"`
+	NodeID     string         `json:"node_id"`
+	ShardID    string         `json:"shard_id"`
+	ColumnID   string         `json:"column_id"`
+	PID        int64          `json:"pid,string"`
+	Revision   string         `json:"engine_revision"`
+	Generation uint64         `json:"generation,string"`
+	Ready      bool           `json:"ready"`
+	Term       uint64         `json:"term,string"`
+	LeaderID   string         `json:"leader_id"`
+	HasQuorum  bool           `json:"has_quorum"`
+	Applied    uint64         `json:"applied_offset,string"`
+	Commit     uint64         `json:"commit_offset,string"`
+	Recovery   uint64         `json:"recovery_offset,string"`
+	Error      string         `json:"error,omitempty"`
+	Build      string         `json:"build"`
+	WantBuild  string         `json:"expected_build"`
+	Metrics    *engineMetrics `json:"metrics"`
 }
 
 type pidChange struct {
@@ -51,20 +53,22 @@ type pidChange struct {
 }
 
 type rolloutView struct {
-	Generation  uint64 `json:"generation,string"`
-	Revision    string `json:"revision"`
-	Phase       string `json:"phase"`
-	Done        uint32 `json:"completed"`
-	Total       uint32 `json:"total"`
-	FailedNode  string `json:"failed_node_id,omitempty"`
-	FailedShard string `json:"failed_shard_id,omitempty"`
-	Error       string `json:"error,omitempty"`
+	Joins       map[string]string `json:"joins,omitempty"`
+	Generation  uint64            `json:"generation,string"`
+	Revision    string            `json:"revision"`
+	Phase       string            `json:"phase"`
+	Done        uint32            `json:"completed"`
+	Total       uint32            `json:"total"`
+	FailedNode  string            `json:"failed_node_id,omitempty"`
+	FailedShard string            `json:"failed_shard_id,omitempty"`
+	Error       string            `json:"error,omitempty"`
 }
 
 type demoView struct {
 	At                   time.Time                         `json:"at"`
 	CoordinatorOK        bool                              `json:"coordinator_ok"`
 	CurrentRevision      string                            `json:"current_revision"`
+	JoiningColumn        string                            `json:"joining_column,omitempty"`
 	Operation            *rolloutView                      `json:"operation"`
 	Replicas             map[string]map[string]replicaView `json:"replicas"`
 	Changes              map[string]map[string]pidChange   `json:"changes"`
@@ -101,8 +105,8 @@ func browseError(message string) string {
 	}
 }
 
-func readEngineMetrics(ctx context.Context, client *http.Client, addr string) *engineMetrics {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/metrics", nil)
+func readEngineMetrics(ctx context.Context, client *http.Client, endpoint string) *engineMetrics {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil
 	}
@@ -215,12 +219,14 @@ func groupPIDChanges(changes map[replicaID]pidChange) map[string]map[string]pidC
 func (d *finalDemo) observe(ctx context.Context, c *cluster) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
+	// Keep one idle HTTP connection per metrics endpoint between samples.
+	transport.MaxIdleConns = max(transport.MaxIdleConns, len(d.metricsAddrs)+1)
 	client := &http.Client{
-		Timeout: 400 * time.Millisecond, Transport: transport,
+		Timeout: time.Second, Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	defer client.CloseIdleConnections()
-	tick := time.NewTicker(700 * time.Millisecond)
+	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	var previous *demoView
 	var history rolloutHistory
@@ -228,10 +234,19 @@ func (d *finalDemo) observe(ctx context.Context, c *cluster) {
 		c.mu.Lock()
 		drained := c.rate == 0 && c.activeLoad == 0
 		c.mu.Unlock()
+		if err := d.expandIfRequested(ctx, c); err != nil {
+			c.mu.Lock()
+			c.log("Could not prepare column: " + err.Error())
+			c.mu.Unlock()
+		}
 		view := d.collect(ctx, client, previous)
-		history.observe(view, len(d.columns))
+		expected := len(d.revisions[view.CurrentRevision])
+		if view.Operation != nil && len(view.Operation.Joins) > 0 && d.column != nil {
+			expected = len(d.revisions[d.column.Current.Revision()])
+		}
+		history.observe(view, expected)
 		c.mu.Lock()
-		view.computeQuorumAndCatchUp(d, previous, drained && c.rate == 0 && c.activeLoad == 0)
+		view.computeQuorumAndCatchUp(d, previous, c.nodes, drained && c.rate == 0 && c.activeLoad == 0)
 		c.demoView = view
 		c.mu.Unlock()
 		previous = view
@@ -256,7 +271,11 @@ func (d *finalDemo) collect(ctx context.Context, client *http.Client, previous *
 		if previous == nil || !previous.Replicas[id.node][id.shard].Ready {
 			continue
 		}
-		calls.Go(func() { metrics[i] = readEngineMetrics(ctx, client, d.metricsAddrs[id]) })
+		endpoint := "http://" + d.metricsAddrs[id] + "/metrics"
+		if d.metricsURL != nil {
+			endpoint = d.metricsURL(id)
+		}
+		calls.Go(func() { metrics[i] = readEngineMetrics(ctx, client, endpoint) })
 	}
 	calls.Wait()
 	var coordinator *replv1.GetManifestStatusResponse
@@ -277,20 +296,30 @@ func (d *finalDemo) collect(ctx context.Context, client *http.Client, previous *
 	}
 	calls.Wait()
 	view := &demoView{At: time.Now(), Replicas: make(map[string]map[string]replicaView)}
-	if coordinator.GetNodeId() == d.base.Coordinator() && coordinator.GetTopologyRevision() == d.layout {
+	if d.column != nil && coordinator.GetOperation().GetRevision() == d.column.Desired.Revision() {
+		view.JoiningColumn = d.column.Column
+	}
+	if view.JoiningColumn == "" && previous != nil && previous.Operation != nil &&
+		previous.Operation.Revision == coordinator.GetOperation().GetRevision() {
+		view.JoiningColumn = previous.JoiningColumn
+	}
+	if coordinator.GetNodeId() == d.base.Coordinator() && d.matchesLayout(coordinator.GetTopologyRevision()) {
 		view.CoordinatorOK, view.CurrentRevision = true, coordinator.GetCurrentRevision()
 		if op := coordinator.GetOperation(); op != nil {
 			view.Operation = &rolloutView{
-				Generation: op.GetGeneration(), Revision: op.GetRevision(),
+				Joins: make(map[string]string), Generation: op.GetGeneration(), Revision: op.GetRevision(),
 				Phase: strings.TrimPrefix(op.GetPhase().String(), "MANIFEST_OPERATION_PHASE_"),
 				Done:  op.GetCompleted(), Total: op.GetTotal(), FailedNode: op.GetFailedNodeId(),
 				FailedShard: op.GetFailedShardId(), Error: browseError(op.GetError()),
+			}
+			for id, phase := range op.ShardJoins {
+				view.Operation.Joins[id] = strings.TrimPrefix(phase.String(), "JOIN_PHASE_")
 			}
 		}
 	}
 	for i, node := range d.base.Nodes {
 		status := nodes[i]
-		if status.GetNodeId() != node.ID || status.GetTopologyRevision() != d.layout {
+		if status.GetNodeId() != node.ID || !d.matchesLayout(status.GetTopologyRevision()) {
 			continue
 		}
 		rows := make(map[string]replicaView)
@@ -303,17 +332,17 @@ func (d *finalDemo) collect(ctx context.Context, client *http.Client, previous *
 			r := replicaView{
 				NodeID: node.ID, ShardID: shard, ColumnID: status.GetColumnId(), PID: status.GetPid(),
 				Revision: status.GetEngineRevision(), Generation: status.GetGeneration(), Ready: status.GetReady(),
-				Term: status.GetTerm(), LeaderID: status.GetLeaderId(), HasQuorum: status.GetHasQuorum(),
+				Voters: len(status.CommittedVoters), Joint: status.Joint, Term: status.GetTerm(), LeaderID: status.GetLeaderId(), HasQuorum: status.GetHasQuorum(),
 				Applied: status.GetAppliedOffset(), Commit: status.GetCommitOffset(), Recovery: status.GetRecoveryOffset(),
 				Error: browseError(status.GetError()),
 			}
-			r.WantProfile = d.profiles[id][r.Revision]
+			r.WantBuild = d.builds[id][r.Revision]
 			if r.Ready {
-				r.Profile = r.WantProfile
+				r.Build = r.WantBuild
 			} else if previous != nil {
 				prev := previous.Replicas[id.node][id.shard]
 				if r.PID > 0 && prev.PID == r.PID {
-					r.Profile = prev.Profile
+					r.Build = prev.Build
 				}
 			}
 			rows[shard] = r
@@ -333,7 +362,14 @@ func (d *finalDemo) collect(ctx context.Context, client *http.Client, previous *
 	return view
 }
 
-func (s *demoView) computeQuorumAndCatchUp(d *finalDemo, previous *demoView, drained bool) {
+func (s *demoView) computeQuorumAndCatchUp(d *finalDemo, previous *demoView, nodes []node, drained bool) {
+	stopped := make(map[string]bool)
+	for i := range nodes {
+		if !nodes[i].Running {
+			stopped[nodes[i].Name] = true
+			delete(s.Replicas, nodes[i].Name)
+		}
+	}
 	s.Quorum, s.Settled = make(map[string]*bool), make(map[string]bool)
 	for _, shard := range d.base.Shards {
 		settled, all := drained && previous != nil, true
@@ -342,7 +378,7 @@ func (s *demoView) computeQuorumAndCatchUp(d *finalDemo, previous *demoView, dra
 			r := s.Replicas[member.NodeID][shard.ID]
 			boundary = max(boundary, r.Applied, r.Commit, r.Recovery)
 			highestTerm = max(highestTerm, r.Term)
-			all = all && r.NodeID != ""
+			all = all && (r.NodeID != "" || stopped[member.NodeID])
 		}
 		quorum := false
 		for _, member := range shard.Replicas {

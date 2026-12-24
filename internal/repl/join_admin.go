@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	replv1 "github.com/kirillidk/distributed-kv-storage/api/gen/go/repl/v1"
+	"github.com/kirillidk/distributed-kv-storage/api/manifestauth"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -16,7 +17,7 @@ func (s *replAdminServer) JoinShard(ctx context.Context, in *replv1.JoinShardReq
 	if a == nil {
 		return nil, status.Error(codes.FailedPrecondition, "join is unavailable")
 	}
-	if err := authorizeManifest(ctx, a.token, replv1.ReplAdminService_JoinShard_FullMethodName, in); err != nil {
+	if err := manifestauth.Verify(ctx, a.token, replv1.ReplAdminService_JoinShard_FullMethodName, in); err != nil {
 		return nil, err
 	}
 	if err := validateJoinRequest(a, in); err != nil {
@@ -37,12 +38,12 @@ func (s *replAdminServer) JoinShard(ctx context.Context, in *replv1.JoinShardReq
 	return response, nil
 }
 
-func (s *replAdminServer) GetJoinStatus(ctx context.Context, in *replv1.GetJoinStatusRequest) (*replv1.JoinShardResponse, error) {
+func (s *replAdminServer) GetJoinStatus(ctx context.Context, in *replv1.GetJoinStatusRequest) (*replv1.GetJoinStatusResponse, error) {
 	a := s.updates
 	if a == nil {
 		return nil, status.Error(codes.FailedPrecondition, "join is unavailable")
 	}
-	if err := authorizeManifest(ctx, a.token, replv1.ReplAdminService_GetJoinStatus_FullMethodName, in); err != nil {
+	if err := manifestauth.Verify(ctx, a.token, replv1.ReplAdminService_GetJoinStatus_FullMethodName, in); err != nil {
 		return nil, err
 	}
 	if in.ClusterId != a.topology.ClusterID {
@@ -60,7 +61,11 @@ func (s *replAdminServer) GetJoinStatus(ctx context.Context, in *replv1.GetJoinS
 		return nil, status.Error(codes.Unavailable, err.Error())
 	}
 	if response != nil {
-		return response, nil
+		return &replv1.GetJoinStatusResponse{
+			OperationId: response.OperationId, Phase: response.Phase, Target: response.Target,
+			CatchupIndex: response.CatchupIndex, CatchupOffset: response.CatchupOffset,
+			LeaderId: response.LeaderId, Reason: response.Reason,
+		}, nil
 	}
 	return nil, status.Error(codes.NotFound, "join operation is not known")
 }

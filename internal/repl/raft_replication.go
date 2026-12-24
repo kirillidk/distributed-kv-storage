@@ -148,7 +148,22 @@ func (r *raftNode) receiveEntriesLocked(in *raftv1.AppendEntriesRequest, replace
 			return r.failLocked(fmt.Errorf("truncate Raft WAL: %w", err))
 		}
 		r.refreshMembershipLocked()
-		for _, entry := range in.Entries[replace:] {
+		for pending := in.Entries[replace:]; len(pending) > 0; {
+			entry := pending[0]
+			if entry.Kind == entryData {
+				end := 1
+				for end < len(pending) && pending[end].Kind == entryData {
+					end++
+				}
+				if end > 1 {
+					if err := r.wal.appendDataBatch(pending[:end]); err != nil {
+						return r.failLocked(fmt.Errorf("replicate Raft WAL batch: %w", err))
+					}
+					pending = pending[end:]
+					continue
+				}
+			}
+			pending = pending[1:]
 			if entry.Kind == entryConfiguration {
 				// A subsequent configuration proves its predecessor committed.
 				// Persist that boundary before writing the dependent record so a

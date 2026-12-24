@@ -84,11 +84,13 @@ func (c *cluster) monitor(ctx context.Context) {
 	defer tick.Stop()
 	for {
 		var probes sync.WaitGroup
+		c.mu.Lock()
 		for _, group := range c.shards {
 			for _, r := range group.Replicas {
 				probes.Go(func() { c.probe(ctx, group, r) })
 			}
 		}
+		c.mu.Unlock()
 		probes.Wait()
 		select {
 		case <-ctx.Done():
@@ -184,13 +186,21 @@ type reading struct {
 }
 
 func (c *cluster) read(ctx context.Context, key string) []reading {
+	if c.power != nil {
+		resp, err := c.writeClient.Get(ctx, &kvv1.GetRequest{Key: []byte(key)})
+		return []reading{{"proxy", string(resp.GetValue()), status.Code(err).String()}}
+	}
 	group := c.shardForKey(key)
-	rows := make([]reading, len(group.Replicas))
+	c.mu.Lock()
+	replicas := group.Replicas
+	nodes := c.nodes
+	c.mu.Unlock()
+	rows := make([]reading, len(replicas))
 	var requests sync.WaitGroup
-	for i, r := range group.Replicas {
+	for i, r := range replicas {
 		requests.Go(func() {
 			resp, err := kvv1.NewKVServiceClient(r.engine).Get(ctx, &kvv1.GetRequest{Key: []byte(key)})
-			rows[i] = reading{c.nodes[r.Node].Name, string(resp.GetValue()), status.Code(err).String()}
+			rows[i] = reading{nodes[r.Node].Name, string(resp.GetValue()), status.Code(err).String()}
 		})
 	}
 	requests.Wait()

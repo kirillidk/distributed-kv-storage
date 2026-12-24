@@ -23,6 +23,7 @@ type engineSettings struct {
 }
 
 type manifestRollout struct {
+	ShardJoins    map[string]replv1.JoinPhase
 	Generation    uint64
 	BaseRevision  string
 	Revision      string
@@ -41,7 +42,7 @@ func (r *manifestRollout) status() *replv1.ManifestOperation {
 		return nil
 	}
 	return &replv1.ManifestOperation{
-		Revision: r.Revision, Generation: r.Generation, Phase: r.Phase,
+		ShardJoins: maps.Clone(r.ShardJoins), Revision: r.Revision, Generation: r.Generation, Phase: r.Phase,
 		Total: uint32(r.Total), Completed: uint32(r.Completed), Error: r.Error,
 		FailedShardId: r.FailedShardID, FailedNodeId: r.FailedNodeID,
 	}
@@ -57,6 +58,7 @@ type savedManifest struct {
 }
 
 type manifestState struct {
+	column     *manifest.ColumnAdditionPlan
 	mu         sync.Mutex
 	data       savedManifest
 	path       string
@@ -64,7 +66,7 @@ type manifestState struct {
 	storageErr error
 }
 
-func openManifestState(dir string, m *manifest.Manifest, nodeID string) (*manifestState, error) {
+func openManifestState(dir string, m *manifest.Manifest, nodeID string, column *manifest.ColumnAdditionPlan) (*manifestState, error) {
 	node, err := m.FindNode(nodeID)
 	if err != nil {
 		return nil, err
@@ -77,7 +79,7 @@ func openManifestState(dir string, m *manifest.Manifest, nodeID string) (*manife
 	if err != nil {
 		return nil, fmt.Errorf("lock manifest state for node %q: %w", nodeID, err)
 	}
-	s := &manifestState{path: path, lock: lock}
+	s := &manifestState{path: path, lock: lock, column: column}
 	if err := s.open(m, node); err != nil {
 		lock.Close()
 		return nil, fmt.Errorf("open manifest state for node %q: %w", nodeID, err)
@@ -132,8 +134,28 @@ func (s *manifestState) open(m *manifest.Manifest, node *manifest.Node) error {
 	if err := stored.Current.Validate(); err != nil {
 		return fmt.Errorf("invalid persisted manifest: %w", err)
 	}
+	// A column candidate is persisted in the accepted rollout. Reconstruct it
+	// on restart instead of requiring a second, trusted file at process start.
+	if stored.Rollout != nil && len(stored.Rollout.ShardJoins) > 0 && stored.Rollout.Phase != replv1.ManifestOperationPhase_MANIFEST_OPERATION_PHASE_COMPLETED {
+		plan, planErr := manifest.ColumnAddition(&stored.Current, &stored.Rollout.Desired)
+		if planErr != nil {
+			return fmt.Errorf("resume column rollout: %w", planErr)
+		}
+		s.column = plan
+	}
+	if s.column != nil && stored.Current.TopologyRevision() == s.column.Desired.TopologyRevision() {
+		m = s.column.Desired
+	}
 	if _, err := manifest.Plan(&stored.Current, m); err != nil {
-		return err
+		// A follower's local snapshot is intentionally updated only when it
+		// participates in the rollout. On a cold start the process manifest may
+		// already contain the committed append-only column while its snapshot is
+		// still the preceding layout. Reconcile that safe topology extension.
+		plan, columnErr := manifest.ColumnTopology(&stored.Current, m)
+		if columnErr != nil {
+			return err
+		}
+		s.column = plan
 	}
 	if stored.NodeID != node.ID || !maps.Equal(stored.Paths, initial.Paths) || stored.LogDir != initial.LogDir {
 		return errors.New("local paths or node ID differ from the persisted assignment")
@@ -183,6 +205,13 @@ func (s savedManifest) validateRollout() error {
 			return errors.New("completed rollout differs from the applied manifest")
 		}
 	case replv1.ManifestOperationPhase_MANIFEST_OPERATION_PHASE_RUNNING, replv1.ManifestOperationPhase_MANIFEST_OPERATION_PHASE_FAILED:
+		if len(r.ShardJoins) != 0 {
+			plan, err := manifest.ColumnAddition(&s.Current, &r.Desired)
+			if err != nil || current != r.BaseRevision || len(plan.Added) != r.Total || len(r.ShardJoins) != r.Total {
+				return errors.New("column rollout differs from the accepted plan")
+			}
+			break
+		}
 		changes, err := manifest.Plan(&s.Current, &r.Desired)
 		if err != nil || current != r.BaseRevision || r.Completed == r.Total || len(changes) != r.Total {
 			return errors.New("rollout differs from the accepted plan")

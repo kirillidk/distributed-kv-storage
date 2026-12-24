@@ -8,6 +8,7 @@ import (
 	"time"
 
 	replv1 "github.com/kirillidk/distributed-kv-storage/api/gen/go/repl/v1"
+	"github.com/kirillidk/distributed-kv-storage/api/manifestauth"
 	"github.com/kirillidk/distributed-kv-storage/internal/manifest"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -30,6 +31,10 @@ func (a *manifestAdmin) runRollout(base manifest.Manifest, op manifestRollout) {
 		}
 		a.state.mu.Unlock()
 	}()
+	if len(op.ShardJoins) > 0 {
+		a.runColumn(base, op)
+		return
+	}
 	changes, err := manifest.Plan(&base, &op.Desired)
 	if err != nil || len(changes) != op.Total || op.Completed < 0 || op.Completed > op.Total || op.BatchSize < 1 || op.BatchSize > maxManifestBatch {
 		a.saveProgress(op, manifest.EngineChange{}, fmt.Errorf("invalid saved manifest operation: %v", err))
@@ -139,7 +144,7 @@ func (p rolloutPeers) replica(ctx context.Context, node, shard string) (*replv1.
 	if err != nil {
 		return nil, err
 	}
-	if reply.NodeId != node || reply.TopologyRevision != p.admin.layout || len(reply.Replicas) != 1 || reply.Replicas[0].ShardId != shard {
+	if reply.NodeId != node || reply.TopologyRevision != p.admin.activeLayout() || len(reply.Replicas) != 1 || reply.Replicas[0].ShardId != shard {
 		return nil, status.Error(codes.FailedPrecondition, "remote replica has different manifest topology")
 	}
 	return reply.Replicas[0], nil
@@ -148,7 +153,7 @@ func (p rolloutPeers) replica(ctx context.Context, node, shard string) (*replv1.
 func (p rolloutPeers) update(ctx context.Context, generation uint64, change manifest.EngineChange) error {
 	request := &replv1.ReplaceEngineRequest{
 		ClusterId: p.admin.topology.ClusterID, NodeId: change.NodeID, ShardId: change.ShardID,
-		TopologyRevision: p.admin.layout, Generation: generation, ExpectedEngineRevision: change.Current.Revision(),
+		TopologyRevision: p.admin.activeLayout(), Generation: generation, ExpectedEngineRevision: change.Current.Revision(),
 		Command: change.Desired.Command, RestartDelayNanos: int64(change.Desired.RestartDelay.Duration),
 		ShutdownTimeoutNanos: int64(change.Desired.ShutdownTimeout.Duration),
 	}
@@ -185,7 +190,7 @@ func (p rolloutPeers) update(ctx context.Context, generation uint64, change mani
 		}
 		rpc, stop := context.WithTimeout(stepCtx, manifestRPCDeadline)
 		defer stop()
-		signed, err := signedManifestContext(rpc, p.admin.token, replv1.ReplAdminService_ReplaceEngine_FullMethodName, request)
+		signed, err := manifestauth.Sign(rpc, p.admin.token, replv1.ReplAdminService_ReplaceEngine_FullMethodName, request)
 		if err != nil {
 			return false, err
 		}
@@ -253,7 +258,7 @@ func (p rolloutPeers) transfer(ctx context.Context, change manifest.EngineChange
 	request := &replv1.TransferShardLeadershipRequest{
 		ClusterId: p.admin.topology.ClusterID, NodeId: change.NodeID, ShardId: change.ShardID, SuccessorId: successor, Term: term,
 	}
-	signed, err := signedManifestContext(rpc, p.admin.token, replv1.ReplAdminService_TransferShardLeadership_FullMethodName, request)
+	signed, err := manifestauth.Sign(rpc, p.admin.token, replv1.ReplAdminService_TransferShardLeadership_FullMethodName, request)
 	if err != nil {
 		return err
 	}

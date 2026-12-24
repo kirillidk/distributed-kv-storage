@@ -3,7 +3,9 @@ package config
 import (
 	"flag"
 	"fmt"
+	"net"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,14 +20,17 @@ const (
 )
 
 type Component struct {
-	ShardID string
-	NodeID  string
-	Type    ComponentType
-	Address string
+	ShardID        string
+	NodeID         string
+	Type           ComponentType
+	Address        string
+	MetricsAddress string
 }
 
 type Config struct {
 	ManifestPath  string
+	WatchPath     string
+	Topology      *manifest.Manifest
 	ClusterID     string
 	CoordinatorID string
 	Listen        string
@@ -44,6 +49,7 @@ func LoadArgs(args []string) (*Config, error) {
 
 	flags := flag.NewFlagSet("clusterstat", flag.ContinueOnError)
 	flags.StringVar(&cfg.ManifestPath, "manifest", "./cluster.yaml", "path to cluster yaml manifest")
+	flags.StringVar(&cfg.WatchPath, "watch-manifest", "", "approved topology changes")
 	flags.StringVar(&cfg.Listen, "listen", "127.0.0.1:8080", "HTTP listen address")
 	flags.DurationVar(&cfg.PollInterval, "poll-interval", 2*time.Second, "how often to poll health")
 	flags.DurationVar(&cfg.CheckTimeout, "check-timeout", 1*time.Second, "timeout for one health check")
@@ -66,15 +72,42 @@ func LoadArgs(args []string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	cfg.Topology = topology
 	cfg.ClusterID, cfg.CoordinatorID = topology.ClusterID, topology.Coordinator()
+	cfg.Components = Components(topology)
+	return cfg, nil
+}
+
+func Components(topology *manifest.Manifest) []Component {
+	var components []Component
 	for _, node := range topology.Nodes {
-		cfg.Components = append(cfg.Components, Component{NodeID: node.ID, Type: TypeRepl, Address: node.Repl.ConnectAddr})
+		components = append(components, Component{NodeID: node.ID, Type: TypeRepl, Address: node.Repl.ConnectAddr})
 	}
 	for _, shard := range topology.Shards {
 		for _, replica := range shard.Replicas {
-			cfg.Components = append(cfg.Components, Component{NodeID: replica.NodeID, ShardID: shard.ID, Type: TypeKVEngine, Address: replica.Engine.ConnectAddr})
+			components = append(components, Component{NodeID: replica.NodeID, ShardID: shard.ID, Type: TypeKVEngine,
+				Address: replica.Engine.ConnectAddr, MetricsAddress: metricsAddress(replica.Engine)})
 		}
 	}
 
-	return cfg, nil
+	return components
+}
+
+// The advertised engine hostname is reachable from clusterstat in Compose.
+// The listen flag supplies the port, and may use an unspecified bind address.
+func metricsAddress(engine manifest.Engine) string {
+	host, _, err := net.SplitHostPort(engine.ConnectAddr)
+	if err != nil {
+		return ""
+	}
+	for i, arg := range engine.Command {
+		if arg == "--metrics-listen" && i+1 < len(engine.Command) {
+			_, port, err := net.SplitHostPort(engine.Command[i+1])
+			number, numberErr := strconv.Atoi(port)
+			if err == nil && numberErr == nil && number > 0 && number <= 65535 {
+				return net.JoinHostPort(host, port)
+			}
+		}
+	}
+	return ""
 }

@@ -9,7 +9,7 @@ import (
 )
 
 func TestRenderCompose(t *testing.T) {
-	m, err := manifest.Load("../../../examples/docker/cluster.yaml")
+	m, err := manifest.Load("../testdata/compose.yaml")
 	require.NoError(t, err)
 	options := Options{Context: t.TempDir(), ProxyPort: 19000, ClusterstatPort: 18080}
 	raw, err := Render(m, options)
@@ -44,7 +44,7 @@ func TestRenderCompose(t *testing.T) {
 }
 
 func TestLargeExampleRendersWithoutDocker(t *testing.T) {
-	m, err := manifest.Load("../../../examples/cluster.yaml")
+	m, err := manifest.Load("../../manifest/testdata/64-shards.yaml")
 	require.NoError(t, err)
 	raw, err := Render(m, Options{})
 	require.NoError(t, err)

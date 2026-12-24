@@ -21,10 +21,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Exercise the checked-in placement without sharing the demo's ports or WAL.
+// Exercise overlapping shard groups without sharing the demo's ports or WAL.
 func testManifest(t *testing.T) string {
 	t.Helper()
-	m, err := manifest.Load("../../examples/demo.yaml")
+	m, err := manifest.Load("testdata/overlap.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func testManifest(t *testing.T) string {
 }
 
 func TestLargeDemoManifest(t *testing.T) {
-	m, err := manifest.Load("../../examples/demo-large.yaml")
+	m, err := manifest.Load("testdata/large.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,7 +2,6 @@ package manifest
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 )
 
@@ -17,8 +16,20 @@ func FormatPlan(changes []EngineChange) string {
 			if change.Current.Command[0] != change.Desired.Command[0] {
 				fmt.Fprintf(&output, "  executable %q -> %q\n", change.Current.Command[0], change.Desired.Command[0])
 			}
-			if !slices.Equal(change.Current.Command[1:], change.Desired.Command[1:]) {
-				fmt.Fprintf(&output, "  argv %q -> %q\n", change.Current.Command[1:], change.Desired.Command[1:])
+			before, after := change.Current.Command[1:], change.Desired.Command[1:]
+			if len(before) == len(after) {
+				for i, arg := range before {
+					if arg == after[i] {
+						continue
+					}
+					if i > 0 && before[i-1] == after[i-1] && strings.HasPrefix(before[i-1], "--") {
+						fmt.Fprintf(&output, "  %q: %q -> %q\n", before[i-1], arg, after[i])
+					} else {
+						fmt.Fprintf(&output, "  argv[%d]: %q -> %q\n", i+1, arg, after[i])
+					}
+				}
+			} else {
+				fmt.Fprintf(&output, "  argv %q -> %q\n", before, after)
 			}
 		}
 		if change.Current.RestartDelay != change.Desired.RestartDelay {

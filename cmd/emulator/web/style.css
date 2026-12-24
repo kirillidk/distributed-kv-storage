@@ -35,15 +35,20 @@ button:disabled { opacity: .48; cursor: default }
 .pill { color: var(--mute); font-size: .8125rem; border: 1px solid var(--line); padding: 3px 8px; border-radius: 20px; white-space: nowrap }
 .good { color: var(--mint); background: #1d302b; border-color: #365044 }
 .bad { color: var(--red); border-color: #64423f }
-.shard-list { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; margin-bottom: 10px }
-.shard-card { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; align-items: baseline; text-align: left; padding: 8px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 9px }
-.shard-card[aria-pressed=true] { border-color: var(--violet); box-shadow: inset 3px 0 var(--violet) }
-.shard-card strong { font: 600 .9375rem var(--mono) }
-.shard-card span { font-size: .875rem; color: var(--mute) }
-.shard-card .shard-leaders { text-align: right }
-.shard-card .placement,.shard-card small { grid-column: 1/-1 }
-.shard-card small { font-size: .875rem; color: var(--mint) }
-.shard-card.degraded small { color: var(--red) }
+.shard-list { max-height: clamp(150px,24vh,230px); overflow-y: auto; overscroll-behavior: contain; overflow-anchor: none }
+.shard-columns,.shard-row { display: grid; grid-template-columns: minmax(0,1.1fr) minmax(0,1.4fr) .65fr minmax(178px,1.5fr) .7fr .7fr; gap: 10px; align-items: center; padding: 7px 12px; font-size: .875rem }
+.shard-columns { color: var(--mute); font-size: .8125rem; overflow-y: auto }
+.shard-columns,.shard-list { scrollbar-gutter: stable }
+.shard-row { width: 100%; text-align: left; background: transparent; border: 0; border-top: 1px solid var(--line); border-radius: 0; min-height: 35px; font-variant-numeric: tabular-nums }
+.shard-row > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.shard-row strong { font: 600 .9rem var(--mono) }
+.shard-row strong::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 9px; border-radius: 2px; background: #64c59f }
+.shard-row span:first-of-type { font: .875rem var(--mono); color: #ced9e5 }
+:is(.shard-columns,.shard-row) > :nth-child(n+5) { text-align: right }
+.shard-row:hover { background: #232932 }
+.shard-row[aria-pressed=true] { background: #2b293c; box-shadow: inset 3px 0 var(--violet) }
+.shard-row:focus-visible { outline-offset: -2px }
+.shard-row[data-level=critical] :nth-child(4) { color: var(--red) }
 #map { position: relative; background: radial-gradient(ellipse at 50% 48%, #26423644, transparent 76%), radial-gradient(#38423e 1px, transparent 1px), #12191b; background-size: auto, 16px 16px, auto }
 .graph { position: relative }
 .graph canvas { position: absolute; inset: 0; width: 100%; height: 100% }
@@ -103,16 +108,11 @@ time { white-space: nowrap; color: var(--mute); font: .75rem var(--mono) }
 #proof-details summary { cursor: pointer }
 .proof-row { padding: 7px 0; overflow-wrap: anywhere }
 @media(max-width: 1050px) { .bar .meta { display: none }.node-detail { flex-wrap: wrap }.chart-caption { flex-wrap: wrap } }
-@media(max-width: 740px) { .workspace { grid-template-columns: 1fr }.bar { flex-wrap: wrap; gap: 8px }.live { margin-left: auto }.shard-list { grid-template-columns: 1fr }.shard-card { padding: 9px 12px } }
+@media(max-width: 740px) { .workspace { grid-template-columns: 1fr }.bar { flex-wrap: wrap; gap: 8px }.live { margin-left: auto } }
 @media(max-width: 420px) { .wrap { width: calc(100% - 20px) }.fields { grid-template-columns: 1fr }.key-actions,.read-caption { flex-wrap: wrap }.load-config { grid-template-columns: 1fr 1fr }.load-config label:first-child { grid-column: 1/-1 }.node { width: 42% } }
 
 #proof-status.failed { color: var(--red); border-color: #684b47; background: #392827 }
 
-.shard-list.compact { grid-template-columns: repeat(4,minmax(0,1fr)); gap: 6px; max-height: 180px; overflow: auto }
-.compact .shard-card { padding: 5px 9px; gap: 2px 6px; grid-template-columns: auto minmax(0,1fr) }
-.compact .placement { display: none }
-.compact .shard-leaders { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
-.compact small { font-size: .8125rem }
 #map.overview { display: grid; grid-template-columns: repeat(auto-fit,minmax(134px,1fr)); gap: 6px; padding: 7px; max-height: 360px; overflow: auto }
 .overview :is(.map-label,.map-foot,.node small) { display: none }
 .overview .graph { height: 104px; border-radius: 8px; background: #161e23cc; box-shadow: inset 0 0 0 1px #303c42; cursor: pointer }
@@ -127,9 +127,8 @@ time { white-space: nowrap; color: var(--mute); font: .75rem var(--mono) }
 .overview .node[aria-pressed=true] { outline-offset: 2px }
 .overview .node.isolated { border-color: var(--red); border-style: dashed; color: var(--red) }
 .overview .node.off { background: #352729; color: var(--red); border-color: #875951; text-decoration: line-through }
-@media(max-width: 1050px) { .shard-list.compact { grid-template-columns: repeat(2,minmax(0,1fr)) } }
 
-#shards[hidden],.graph[hidden] { display: none }
+.graph[hidden] { display: none }
 .navigator { margin-bottom: 10px; padding: 8px 12px 11px }
 .nav-head,.legend,#lookup { display: flex; align-items: center; gap: 12px }
 .nav-head { flex-wrap: wrap; margin-bottom: 8px }
@@ -139,26 +138,29 @@ time { white-space: nowrap; color: var(--mute); font: .75rem var(--mono) }
 .legend button:enabled:hover { background: #303842 }
 .legend b { font-family: var(--mono); color: var(--text) }
 .legend > ::before { content: ""; width: 8px; height: 8px; border-radius: 2px; background: #64c59f }
-.legend .warning::before, .tile[data-level=warning] { background: #efbd67 }
-.legend .critical::before, .tile[data-level=critical] { background: #f27b72 }
-#preview { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: .75rem var(--mono); color: var(--mute) }
+.legend .warning::before, .shard-row[data-level=warning] strong::before { background: #efbd67 }
+.legend .critical::before, .shard-row[data-level=critical] strong::before { background: #f27b72 }
 #lookup { margin-left: auto; gap: 6px; padding: 0 }
 #query { background: #12161c; border: 1px solid var(--line); padding: 5px 8px; border-radius: 5px; width: 164px; color: var(--text); font-size: .875rem }
 #lookup button { padding: 5px 10px }
-#tiles { display: grid; grid-template-columns: repeat(40,minmax(0,1fr)); gap: 4px; padding: 3px; max-height: 135px; overflow: auto }
-.tile { height: 14px; border: 0; padding: 0; background: #397962; border-radius: 3px }
-.tile[data-level=critical]::after { content: "×"; font: bold 14px/12px var(--mono); color: #571211; display: block }
-.tile[data-level=warning]::after { content: "!"; font: bold 12px/12px var(--mono); color: #523008; display: block }
-.tile:hover { filter: brightness(1.45) }
-.tile[aria-pressed=true] { outline: 2px solid var(--violet); outline-offset: 1px }
+@media(max-width: 740px) {
+  #lookup { margin: 0 }
+  .nav-head { gap: 4px }
+  .shard-columns,.shard-row { grid-template-columns: minmax(0,1fr) minmax(0,1fr) 52px 166px; gap: 6px; padding-inline: 6px }
+  :is(.shard-columns,.shard-row) > :nth-child(n+5) { display: none }
+}
+@media(max-width: 520px) {
+  .shard-columns,.shard-row { grid-template-columns: minmax(0,1fr) 48px 144px; font-size: .75rem }
+  :is(.shard-columns,.shard-row) > :nth-child(2) { display: none }
+  .shard-row strong { font-size: .75rem }
+  .shard-row strong::before { margin-right: 4px }
+}
 #map.overview.focused { display: block; padding: 0; max-height: 320px }
 .focused .graph.current { height: 166px; background: transparent; box-shadow: none; cursor: default }
 .focused .graph-label { display: none }
 .focused .node { width: min(42%,146px); padding: 6px 2px; border-radius: 8px }
 .focused .node strong { font-size: .9375rem }
 .focused .node small { display: block }
-@media(max-width: 1050px) { #preview { display:none } #tiles { grid-template-columns:repeat(20,minmax(0,1fr)) } }
-@media(max-width: 740px) { #lookup { margin: 0 } .nav-head { gap: 4px } #tiles { grid-template-columns:repeat(12,minmax(0,1fr)) } .tile { height: 20px } }
 
 /* The table owns the viewport. Only its scroll region moves. */
 .table-link { font-size: .875rem; padding: 6px 10px; border: 1px solid #48515d; color: var(--text); border-radius: 6px; text-decoration: none; white-space: nowrap }
@@ -232,7 +234,9 @@ time { white-space: nowrap; color: var(--mute); font: .75rem var(--mono) }
 .rollout-phase:is([data-phase=FAILED],[data-phase=unavailable]) { color:#ffc0b8; border-color:#be7167 }
 #rollout-error { margin-top:7px; color:#ffc0b8 }
 .final-demo .table-scroll { background:#141922 }
-#replicas.final-demo #matrix :is(td,th) button { height:66px; align-items:flex-start; justify-content:center; flex-direction:column; gap:4px; padding:8px 18px }
+#replicas.final-demo #matrix :is(td,th) button { height:76px; align-items:flex-start; justify-content:center; flex-direction:column; gap:4px; padding:8px 18px }
+#replicas.final-demo #matrix th button { min-width:196px; text-align:left; flex-wrap:nowrap }
+#replicas.final-demo #matrix th span { white-space:pre-line }
 #replicas.final-demo #matrix button strong { font:650 1.05rem system-ui }
 #replicas.final-demo #matrix button span { font-size:.86rem; color:#d3dfec }
 #replicas.final-demo #matrix td.continued strong { opacity:1; padding-left:0; border:0; line-height:inherit }

@@ -25,15 +25,16 @@
         <button class="warning" id="warning-next" title="Перейти к следующему шарду с предупреждением">Внимание <b id="warning-count"></b></button>
         <button class="critical" id="critical-next" title="Перейти к следующему шарду без кворума">Нет кворума <b id="critical-count"></b></button>
       </div>
-      <span id="preview"></span>
       <form id="lookup" role="search">
         <input id="query" type="search" aria-label="Шард или узел" placeholder="Шард или узел" autocomplete="off" required>
         <button>Найти</button>
       </form>
     </div>
-    <div id="tiles" aria-label="Карта состояния шардов"></div>
+    <div class="shard-columns" aria-hidden="true">
+      <span>Шард</span><span>Лидер</span><span>Готовы</span><span>Кворум</span><span>Подтв./с</span><span>Ошибок/с</span>
+    </div>
+    <div id="shards" class="shard-list" role="group" aria-label="Выбор шарда"></div>
   </section>
-  <div id="shards" class="shard-list" aria-label="Выбор шарда"></div>
   <div class="workspace">
     <div class="column">
       <section class="panel topology">
@@ -47,7 +48,7 @@
         </div>
       </section>
       <section class="panel keys">
-        <div class="section-head"><h2>Проверка репликации</h2><button id="sample-key" disabled>Ключ шарда</button></div>
+        <div class="section-head"><h2 id="keys-title">Проверка репликации</h2><button id="sample-key" disabled>Ключ шарда</button></div>
         <form id="kv">
           <div class="fields"><label>Ключ<input id="key" required maxlength="200" value="demo/message"></label><label>Значение<input id="value" maxlength="800" value="Тестовое значение"></label></div>
           <div class="key-actions"><span id="key-route" role="status">Определение шарда…</span><div class="actions"><button class="primary" type="submit" id="write" disabled>Записать</button><button id="read" type="button" disabled>Прочитать</button></div></div>
