@@ -205,7 +205,8 @@ func runNodeOptions(ctx context.Context, topology *manifest.Manifest, nodeID str
 	}
 	healthServer := health.NewServer()
 	healthServer.SetServingStatus("", healthpb.HealthCheckResponse_NOT_SERVING)
-	services := &replicaServices{clusterID: topology.ClusterID, replicas: make(map[string]*replicaRuntime, len(local))}
+	isolation := demoIsolation(os.Getenv("KVCTL_DEMO_ISOLATION_FILE"))
+	services := &replicaServices{clusterID: topology.ClusterID, replicas: make(map[string]*replicaRuntime, len(local)), isolation: isolation}
 	// Share the transport to a remote repl across all groups that peer with it.
 	peerConns := make(map[string]*grpc.ClientConn)
 	defer func() {
@@ -221,6 +222,7 @@ func runNodeOptions(ctx context.Context, topology *manifest.Manifest, nodeID str
 		}
 		replica := &replicaRuntime{
 			placement:            placement,
+			isolation:            isolation,
 			replAddr:             node.Repl.ConnectAddr,
 			initialVoters:        slices.Clone(initialVoters),
 			initialVotersByShard: initialVotersByShard,
@@ -248,7 +250,7 @@ func runNodeOptions(ctx context.Context, topology *manifest.Manifest, nodeID str
 	nodeCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	admin := &replAdminServer{logs: logs, updates: newManifestAdmin(nodeCtx, topology, nodeID, token, state, services, logger)}
-	server := grpc.NewServer(grpc.MaxRecvMsgSize(maxRaftMessageSize))
+	server := grpc.NewServer(grpc.MaxRecvMsgSize(maxRaftMessageSize), grpc.UnaryInterceptor(isolation.incoming))
 	replv1.RegisterReplAdminServiceServer(server, admin)
 	replv1.RegisterReplServiceServer(server, services)
 	raftv1.RegisterRaftServiceServer(server, services)

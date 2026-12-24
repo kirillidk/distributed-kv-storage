@@ -133,7 +133,13 @@ func (s *server) shardFor(key []byte) *shard {
 }
 
 func read[T any](sh *shard, call func(kvv1.KVServiceClient) (T, error)) (response T, err error) {
-	start := rand.IntN(len(sh.replicas))
+	// A follower can still answer Get while cut off from replication.
+	// Prefer the observed leader, retaining best-effort reads during elections.
+	// A health observation alone does not guarantee a linearizable read.
+	start := int(sh.observedLeader())
+	if start < 0 {
+		start = rand.IntN(len(sh.replicas))
+	}
 	for i := range sh.replicas {
 		response, err = call(sh.replicas[(start+i)%len(sh.replicas)].engine)
 		if status.Code(err) != codes.Unavailable {

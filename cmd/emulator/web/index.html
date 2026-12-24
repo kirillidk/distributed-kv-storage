@@ -47,13 +47,14 @@
           <div class="actions"><button id="network" disabled>Изолировать узел</button><button id="power" class="danger" disabled>Остановить узел</button></div>
         </div>
       </section>
-      <section class="panel keys">
+      <section class="panel keys" id="replication-panel">
         <div class="section-head"><h2 id="keys-title">Проверка репликации</h2><button id="sample-key" disabled>Ключ шарда</button></div>
         <form id="kv">
           <div class="fields"><label>Ключ<input id="key" required maxlength="200" value="demo/message"></label><label>Значение<input id="value" maxlength="800" value="Тестовое значение"></label></div>
-          <div class="key-actions"><span id="key-route" role="status">Определение шарда…</span><div class="actions"><button class="primary" type="submit" id="write" disabled>Записать</button><button id="read" type="button" disabled>Прочитать</button></div></div>
+          <div class="key-actions"><span id="key-route" role="status">Определение шарда…</span><div class="actions"><button class="primary" type="submit" id="write" disabled>Записать</button><button id="read" type="button" disabled>Сравнить копии</button><button id="read-proxy" type="button" disabled hidden>Через proxy</button></div></div>
         </form>
-        <div class="read-caption"><p id="result" role="status">Прочитайте ключ, чтобы сравнить реплики.</p><label><input id="watch" type="checkbox" checked>Автообновление</label></div>
+        <p id="result" role="status"></p>
+        <div class="read-caption"><p id="replication-result" role="status">Значения из движков реплик</p><label><input id="watch" type="checkbox" checked>Автообновление</label></div>
         <div id="readings"></div>
       </section>
     </div>
@@ -128,10 +129,10 @@
     <div class="detail-title"><h2 id="detail-title"></h2><button id="dismiss" aria-label="Закрыть" autofocus>×</button></div>
     <p id="detail-summary"></p>
     <div id="siblings"></div>
-    <dl id="detail-info"></dl>
     <p id="affected" hidden></p>
     <p id="detail-error" role="alert" hidden></p>
-    <div class="actions"><button id="detail-network"></button><button id="detail-power"></button></div>
+    <div class="actions detail-actions"><button id="detail-network"></button><button id="detail-power"></button></div>
+    <dl id="detail-info"></dl>
     <button id="diagram">Открыть на схеме →</button>
   </dialog>
 </section>

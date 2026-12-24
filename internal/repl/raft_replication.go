@@ -290,6 +290,7 @@ func (r *raftNode) appendRequestLocked(id string) (*raftv1.AppendEntriesRequest,
 }
 
 func (r *raftNode) heartbeatsLocked(ctx context.Context) {
+	r.updateLeaderHealthLocked()
 	r.heartbeatDue = time.Now().Add(r.timing.heartbeat)
 	for id, peer := range r.peers {
 		if r.heartbeatBusy[id] {
@@ -340,6 +341,9 @@ func (r *raftNode) heartbeatsLocked(ctx context.Context) {
 			matched := request.PrevLogIndex + uint64(len(request.Entries))
 			r.recentAcks[id] = raftAck{at: time.Now(), commitIndex: min(request.LeaderCommit, matched),
 				matchIndex: matched, membershipVersion: response.MembershipVersion}
+			if !r.leaderReady {
+				r.updateLeaderHealthLocked()
+			}
 			r.matchIndex[id] = max(r.matchIndex[id], matched)
 			r.nextIndex[id] = r.matchIndex[id] + 1
 			if err := r.advanceCommitLocked(); err != nil {

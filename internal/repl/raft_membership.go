@@ -14,9 +14,7 @@ import (
 	"unicode/utf8"
 
 	raftv1 "github.com/kirillidk/distributed-kv-storage/internal/repl/gen/go/repl/raft/v1"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
@@ -271,7 +269,7 @@ func (r *raftNode) applyConfigurationTransport(config *raftv1.Configuration) {
 	}
 	r.mu.Unlock()
 	for id, address := range addresses {
-		conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithDisableRetry())
+		conn, err := r.isolation.dial(address)
 		if err != nil {
 			continue
 		}

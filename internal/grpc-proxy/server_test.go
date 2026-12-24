@@ -2,6 +2,7 @@ package grpcproxy
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 
 	kvv1 "github.com/kirillidk/distributed-kv-storage/api/gen/go/kv/v1"
@@ -19,6 +20,32 @@ type fakeKV struct {
 
 func (f *fakeKV) Set(_ context.Context, in *kvv1.SetRequest, _ ...grpc.CallOption) (*kvv1.SetResponse, error) {
 	return f.set(in)
+}
+
+func TestReadPrefersCurrentLeaderOverReachableFollower(t *testing.T) {
+	a, b := &fakeKV{}, &fakeKV{}
+	sh := &shard{replicas: []replica{
+		{engine: a, leader: new(atomic.Bool)},
+		{engine: b, leader: new(atomic.Bool)},
+	}}
+	for _, index := range []int{1, 0} {
+		sh.replicas[1-index].leader.Store(false)
+		sh.replicas[index].leader.Store(true)
+		got, err := read(sh, func(client kvv1.KVServiceClient) (kvv1.KVServiceClient, error) {
+			return client, nil
+		})
+		require.NoError(t, err)
+		require.Same(t, sh.replicas[index].engine, got)
+	}
+
+	got, err := read(sh, func(client kvv1.KVServiceClient) (kvv1.KVServiceClient, error) {
+		if client == a {
+			return nil, status.Error(codes.Unavailable, "leader stopped")
+		}
+		return client, nil
+	})
+	require.NoError(t, err)
+	require.Same(t, b, got)
 }
 
 func notLeader(t *testing.T, leaderID string, rejectedBeforeAppend bool) error {

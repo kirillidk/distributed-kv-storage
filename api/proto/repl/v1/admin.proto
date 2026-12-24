@@ -121,6 +121,8 @@ message GetManifestStatusResponse {
   string current_revision = 3;
   ManifestOperation operation = 4;
   repeated ManifestReplicaStatus replicas = 5;
+  bool demo_isolation_available = 6;
+  bool demo_isolated = 7;
 }
 
 enum ManifestOperationPhase {

@@ -17,18 +17,19 @@ import (
 )
 
 const (
-	Proxy       = "grpc-proxy"
-	Clusterstat = "clusterstat"
-	OwnerLabel  = "kvctl.owner"
-	OwnerEnv    = "KVCTL_COMPOSE_OWNER"
-	TokenEnv    = manifestauth.TokenEnv
-	ApprovalEnv = "KVCTL_MANIFEST_APPROVAL"
-	Current     = "/etc/kv/cluster.yaml"
-	Pending     = "/etc/kv/pending.yaml"
-	Topology    = "/etc/kv/topology.yaml"
-	wal         = "/var/lib/repl"
-	logs        = "/var/log/distributed-kv"
-	state       = wal + "/manifest-state"
+	Proxy         = "grpc-proxy"
+	Clusterstat   = "clusterstat"
+	OwnerLabel    = "kvctl.owner"
+	OwnerEnv      = "KVCTL_COMPOSE_OWNER"
+	TokenEnv      = manifestauth.TokenEnv
+	ApprovalEnv   = "KVCTL_MANIFEST_APPROVAL"
+	Current       = "/etc/kv/cluster.yaml"
+	Pending       = "/etc/kv/pending.yaml"
+	Topology      = "/etc/kv/topology.yaml"
+	IsolationFile = "/tmp/kvctl-raft-isolated"
+	wal           = "/var/lib/repl"
+	logs          = "/var/log/distributed-kv"
+	state         = wal + "/manifest-state"
 )
 
 type Options struct {
@@ -204,7 +205,7 @@ func Render(m *manifest.Manifest, options Options) ([]byte, error) {
 		}
 		s := service{
 			Image: images[0], Command: command,
-			Environment: []string{TokenEnv}, StopGrace: grace.String(),
+			Environment: []string{TokenEnv, "KVCTL_DEMO_ISOLATION_FILE=" + IsolationFile}, StopGrace: grace.String(),
 			Volumes:  []string{configMount, name + "-data:" + wal, name + "-logs:" + logs},
 			Networks: map[string]attachment{"cluster": {Aliases: aliases}}, Labels: labels,
 		}
@@ -229,5 +230,8 @@ func Render(m *manifest.Manifest, options Options) ([]byte, error) {
 			Volumes: []string{configMount}, Networks: map[string]attachment{"cluster": {}}, Labels: labels,
 		}
 	}
+	stat := result.Services[Clusterstat]
+	stat.Environment = []string{"KVCTL_DEMO_REPLICA_READS=1"}
+	result.Services[Clusterstat] = stat
 	return yaml.Marshal(result)
 }

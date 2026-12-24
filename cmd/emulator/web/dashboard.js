@@ -10,7 +10,13 @@ const finalDashboard = (() => {
   const short = value => value ? value.slice(0,8) : "—";
   const get = (shard,node) => state.dashboard?.replicas?.[state.nodes[node]?.name]?.[shard];
   const change = (kind,shard,node) => state.dashboard?.[kind]?.[state.nodes[node]?.name]?.[shard];
-  const role = r => !r ? "—" : r.leader_id === r.node_id ? "Лидер" : r.leader_id ? "Реплика" : "Нет лидера";
+  const isLeader = r => !!r?.has_quorum && r.leader_id === r.node_id;
+  function role(r, isolated) {
+    if (!r) return "—";
+    if (r.leader_id !== r.node_id) return r.leader_id ? "Реплика" : "Нет лидера";
+    if (isolated) return "Прежний лидер";
+    return isLeader(r) ? "Лидер" : "Без кворума";
+  }
   const readiness = r => !r ? "Нет статуса" : r.ready ? "Готова" : r.pid === "0" ? "Запуск" : "Догоняет WAL";
 
   function render(locked) {
@@ -72,7 +78,7 @@ const finalDashboard = (() => {
   function details(shard,node) {
     const r=get(shard,node), m=r?.metrics;
     return [
-      ["Роль",role(r)],["Готовность движка",readiness(r)],["Билд движка",r?.build || "—"],["Ожидаемый билд",r?.expected_build || "—"],
+      ["Роль",role(r,state.nodes[node].isolated)],["Готовность движка",readiness(r)],["Билд движка",r?.build || "—"],["Ожидаемый билд",r?.expected_build || "—"],
       ["PID сейчас",r?.pid === "0" ? "—" : r?.pid || "—"],
       ["PID при обновлении",change("changes",shard,node) ? change("changes",shard,node).before+" → "+change("changes",shard,node).after : "—"],
       ["PID при перезапуске",change("restarts",shard,node) ? change("restarts",shard,node).before+" → "+change("restarts",shard,node).after : "—"],
@@ -85,5 +91,5 @@ const finalDashboard = (() => {
   }
   el("compare-shard").onchange = () => display();
   el("table-load").onclick = () => perform(() => action({action:"load",rate:state.rate ? 0 : state.default_load_rate}));
-  return {render,get,change,role,readiness,details};
+  return {render,get,change,isLeader,role,readiness,details};
 })();

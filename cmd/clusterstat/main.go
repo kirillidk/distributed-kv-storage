@@ -43,6 +43,9 @@ func main() {
 
 	srv := server.New(cfg.Listen, col, cfg.Components, cfg.CheckTimeout, cfg.PrometheusURL)
 	srv.ServeManifestStatus(cfg.ClusterID, cfg.CoordinatorID)
+	if os.Getenv("KVCTL_DEMO_REPLICA_READS") == "1" && cfg.Topology != nil {
+		srv.ServeReplicaReadings(cfg.Topology, cfg.CheckTimeout)
+	}
 
 	if cfg.WatchPath != "" {
 		go func() {

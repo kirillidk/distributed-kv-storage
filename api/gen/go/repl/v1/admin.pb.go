@@ -962,11 +962,13 @@ type GetManifestStatusResponse struct {
 	NodeId           string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
 	TopologyRevision string                 `protobuf:"bytes,2,opt,name=topology_revision,json=topologyRevision,proto3" json:"topology_revision,omitempty"`
 	// The coordinator publishes the last fully applied revision.
-	CurrentRevision string                   `protobuf:"bytes,3,opt,name=current_revision,json=currentRevision,proto3" json:"current_revision,omitempty"`
-	Operation       *ManifestOperation       `protobuf:"bytes,4,opt,name=operation,proto3" json:"operation,omitempty"`
-	Replicas        []*ManifestReplicaStatus `protobuf:"bytes,5,rep,name=replicas,proto3" json:"replicas,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	CurrentRevision        string                   `protobuf:"bytes,3,opt,name=current_revision,json=currentRevision,proto3" json:"current_revision,omitempty"`
+	Operation              *ManifestOperation       `protobuf:"bytes,4,opt,name=operation,proto3" json:"operation,omitempty"`
+	Replicas               []*ManifestReplicaStatus `protobuf:"bytes,5,rep,name=replicas,proto3" json:"replicas,omitempty"`
+	DemoIsolationAvailable bool                     `protobuf:"varint,6,opt,name=demo_isolation_available,json=demoIsolationAvailable,proto3" json:"demo_isolation_available,omitempty"`
+	DemoIsolated           bool                     `protobuf:"varint,7,opt,name=demo_isolated,json=demoIsolated,proto3" json:"demo_isolated,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *GetManifestStatusResponse) Reset() {
@@ -1032,6 +1034,20 @@ func (x *GetManifestStatusResponse) GetReplicas() []*ManifestReplicaStatus {
 		return x.Replicas
 	}
 	return nil
+}
+
+func (x *GetManifestStatusResponse) GetDemoIsolationAvailable() bool {
+	if x != nil {
+		return x.DemoIsolationAvailable
+	}
+	return false
+}
+
+func (x *GetManifestStatusResponse) GetDemoIsolated() bool {
+	if x != nil {
+		return x.DemoIsolated
+	}
+	return false
 }
 
 type ManifestOperation struct {
@@ -1791,13 +1807,15 @@ const file_repl_v1_admin_proto_rawDesc = "" +
 	"\x18GetManifestStatusRequest\x12\x1d\n" +
 	"\n" +
 	"cluster_id\x18\x01 \x01(\tR\tclusterId\x12\x19\n" +
-	"\bshard_id\x18\x02 \x01(\tR\ashardId\"\x82\x02\n" +
+	"\bshard_id\x18\x02 \x01(\tR\ashardId\"\xe1\x02\n" +
 	"\x19GetManifestStatusResponse\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12+\n" +
 	"\x11topology_revision\x18\x02 \x01(\tR\x10topologyRevision\x12)\n" +
 	"\x10current_revision\x18\x03 \x01(\tR\x0fcurrentRevision\x128\n" +
 	"\toperation\x18\x04 \x01(\v2\x1a.repl.v1.ManifestOperationR\toperation\x12:\n" +
-	"\breplicas\x18\x05 \x03(\v2\x1e.repl.v1.ManifestReplicaStatusR\breplicas\"\xbe\x03\n" +
+	"\breplicas\x18\x05 \x03(\v2\x1e.repl.v1.ManifestReplicaStatusR\breplicas\x128\n" +
+	"\x18demo_isolation_available\x18\x06 \x01(\bR\x16demoIsolationAvailable\x12#\n" +
+	"\rdemo_isolated\x18\a \x01(\bR\fdemoIsolated\"\xbe\x03\n" +
 	"\x11ManifestOperation\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\tR\brevision\x12\x1e\n" +
 	"\n" +
