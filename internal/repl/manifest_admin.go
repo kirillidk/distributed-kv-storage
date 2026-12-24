@@ -10,13 +10,14 @@ import (
 	"time"
 
 	replv1 "github.com/kirillidk/distributed-kv-storage/api/gen/go/repl/v1"
+	"github.com/kirillidk/distributed-kv-storage/api/manifestauth"
 	"github.com/kirillidk/distributed-kv-storage/internal/manifest"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
 const (
-	defaultManifestBatch = 4
+	defaultManifestBatch = 1
 	maxManifestBatch     = 16
 	manifestRPCDeadline  = 3 * time.Second
 )
@@ -49,7 +50,7 @@ func (s *replAdminServer) GetManifestStatus(_ context.Context, in *replv1.GetMan
 	if in.GetClusterId() != a.topology.ClusterID {
 		return nil, status.Error(codes.FailedPrecondition, "cluster_id does not match this cluster")
 	}
-	response := &replv1.GetManifestStatusResponse{NodeId: a.nodeID, TopologyRevision: a.layout}
+	response := &replv1.GetManifestStatusResponse{NodeId: a.nodeID, TopologyRevision: a.activeLayout()}
 	if a.state != nil && a.nodeID == a.topology.Coordinator() {
 		a.state.mu.Lock()
 		response.CurrentRevision = a.state.data.Current.Revision()
@@ -80,12 +81,67 @@ func (s *replAdminServer) GetManifestStatus(_ context.Context, in *replv1.GetMan
 	return response, nil
 }
 
+// PreviewManifest reads one consistent snapshot. Only ApplyManifest may persist
+// a target or start a worker.
+func (s *replAdminServer) PreviewManifest(ctx context.Context, in *replv1.PreviewManifestRequest) (*replv1.PreviewManifestResponse, error) {
+	a := s.updates
+	if a == nil || a.state == nil {
+		return nil, status.Error(codes.FailedPrecondition, "manifest updates require persistent state")
+	}
+	if err := manifestauth.Verify(ctx, a.token, replv1.ReplAdminService_PreviewManifest_FullMethodName, in); err != nil {
+		return nil, err
+	}
+	if in.GetClusterId() != a.topology.ClusterID || a.nodeID != a.topology.Coordinator() {
+		return nil, status.Error(codes.FailedPrecondition, "cluster or coordinator does not match")
+	}
+	desired, err := manifest.Decode(bytes.NewReader(in.DesiredManifest))
+	if err != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "invalid desired manifest: %v", err)
+	}
+	a.state.mu.Lock()
+	current := a.state.data.Current
+	last := a.state.data.Rollout.status()
+	a.state.mu.Unlock()
+
+	preview := &replv1.PreviewManifestResponse{
+		NodeId: a.nodeID, CurrentRevision: current.Revision(), Generation: last.GetGeneration(),
+	}
+	if last != nil && last.Phase != replv1.ManifestOperationPhase_MANIFEST_OPERATION_PHASE_COMPLETED {
+		if last.Revision != desired.Revision() {
+			return nil, status.Errorf(codes.FailedPrecondition, "revision %s is already accepted", last.Revision)
+		}
+		preview.Pending = last
+	}
+	changes, column, err := a.planManifest(&current, desired)
+	if err != nil {
+		return nil, err
+	}
+	if column != nil {
+		preview.Diff = manifest.FormatColumnAddition(column)
+	} else if len(changes) != 0 {
+		preview.Diff = manifest.FormatPlan(changes)
+	}
+	return preview, nil
+}
+
+func (a *manifestAdmin) planManifest(current, desired *manifest.Manifest) ([]manifest.EngineChange, *manifest.ColumnAdditionPlan, error) {
+	changes, err := manifest.Plan(current, desired)
+	if err == nil {
+		return changes, nil, nil
+	}
+	column, columnErr := manifest.ColumnAddition(current, desired)
+	if columnErr != nil {
+		return nil, nil, status.Error(codes.FailedPrecondition, err.Error())
+	}
+	return nil, column, nil
+}
+
 func (s *replAdminServer) ApplyManifest(ctx context.Context, in *replv1.ApplyManifestRequest) (*replv1.ApplyManifestResponse, error) {
 	a := s.updates
 	if a == nil || a.state == nil {
 		return nil, status.Error(codes.FailedPrecondition, "manifest updates require persistent state")
 	}
-	if err := authorizeManifest(ctx, a.token, replv1.ReplAdminService_ApplyManifest_FullMethodName, in); err != nil {
+	if err := manifestauth.Verify(ctx, a.token, replv1.ReplAdminService_ApplyManifest_FullMethodName, in); err != nil {
 		return nil, err
 	}
 	if in.GetClusterId() != a.topology.ClusterID || a.nodeID != a.topology.Coordinator() {
@@ -135,6 +191,9 @@ func (a *manifestAdmin) accept(ctx context.Context, in *replv1.ApplyManifestRequ
 			if last.Phase == replv1.ManifestOperationPhase_MANIFEST_OPERATION_PHASE_RUNNING {
 				return last.status(), nil
 			}
+			if in.ExpectedGeneration != generation || in.ExpectedRevision != current {
+				return nil, status.Error(codes.Aborted, "manifest changed since preview, review the diff again")
+			}
 			retry := *last
 			retry.Phase = replv1.ManifestOperationPhase_MANIFEST_OPERATION_PHASE_RUNNING
 			retry.FailedShardID, retry.FailedNodeID, retry.Error = "", "", ""
@@ -152,23 +211,35 @@ func (a *manifestAdmin) accept(ctx context.Context, in *replv1.ApplyManifestRequ
 	if in.ExpectedRevision != current || in.ExpectedGeneration != generation {
 		return nil, status.Errorf(codes.Aborted, "current manifest revision is %s (generation %d)", current, generation)
 	}
-	changes, err := manifest.Plan(&next.Current, desired)
+	changes, plan, err := a.planManifest(&next.Current, desired)
 	if err != nil {
-		return nil, status.Error(codes.FailedPrecondition, err.Error())
+		return nil, err
 	}
-	if len(changes) == 0 {
+	total := len(changes)
+	var joins map[string]replv1.JoinPhase
+	if plan != nil {
+		joins = make(map[string]replv1.JoinPhase)
+		for _, added := range plan.Added {
+			joins[added.Shard.ID] = replv1.JoinPhase_JOIN_PHASE_UNSPECIFIED
+		}
+		total = len(joins)
+	}
+	if total == 0 {
 		return &replv1.ManifestOperation{Revision: current, Generation: generation,
 			Phase: replv1.ManifestOperationPhase_MANIFEST_OPERATION_PHASE_COMPLETED}, nil
 	}
-	if generation == math.MaxUint64 || uint64(len(changes)) > math.MaxUint32 {
+	if generation == math.MaxUint64 || uint64(total) > math.MaxUint32 {
 		return nil, status.Error(codes.ResourceExhausted, "manifest operation exceeds supported limits")
 	}
 	next.Rollout = &manifestRollout{
 		Generation: generation + 1, BaseRevision: current, Revision: revision, Desired: desired.Canonical(),
-		BatchSize: batch, Total: len(changes), Phase: replv1.ManifestOperationPhase_MANIFEST_OPERATION_PHASE_RUNNING,
+		BatchSize: batch, Total: total, ShardJoins: joins, Phase: replv1.ManifestOperationPhase_MANIFEST_OPERATION_PHASE_RUNNING,
 	}
 	if err := a.state.saveLocked(next); err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
+	}
+	if plan != nil {
+		a.state.column = plan
 	}
 	a.startLocked()
 	return next.Rollout.status(), nil
@@ -179,10 +250,10 @@ func (s *replAdminServer) ReplaceEngine(ctx context.Context, in *replv1.ReplaceE
 	if a == nil || a.state == nil {
 		return nil, status.Error(codes.FailedPrecondition, "manifest updates require persistent state")
 	}
-	if err := authorizeManifest(ctx, a.token, replv1.ReplAdminService_ReplaceEngine_FullMethodName, in); err != nil {
+	if err := manifestauth.Verify(ctx, a.token, replv1.ReplAdminService_ReplaceEngine_FullMethodName, in); err != nil {
 		return nil, err
 	}
-	if in.GetNodeId() != a.nodeID || in.GetTopologyRevision() != a.layout {
+	if in.GetNodeId() != a.nodeID || in.GetTopologyRevision() != a.activeLayout() {
 		return nil, status.Error(codes.FailedPrecondition, "node or manifest topology does not match")
 	}
 	replica, err := a.services.lookup(in.GetClusterId(), in.GetShardId())
@@ -200,7 +271,7 @@ func (s *replAdminServer) TransferShardLeadership(ctx context.Context, in *replv
 	if a == nil || a.state == nil {
 		return nil, status.Error(codes.FailedPrecondition, "manifest updates require persistent state")
 	}
-	if err := authorizeManifest(ctx, a.token, replv1.ReplAdminService_TransferShardLeadership_FullMethodName, in); err != nil {
+	if err := manifestauth.Verify(ctx, a.token, replv1.ReplAdminService_TransferShardLeadership_FullMethodName, in); err != nil {
 		return nil, err
 	}
 	if in.GetNodeId() != a.nodeID {

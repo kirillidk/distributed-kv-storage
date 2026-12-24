@@ -3,38 +3,52 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark"><title>Демо кластера</title>
-  <link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script>
+  <link rel="stylesheet" href="/style.css"><script defer src="/dashboard.js"></script><script defer src="/replicas.js"></script><script defer src="/app.js"></script>
 </head>
 <body>
 <header><div class="wrap bar">
   <a class="brand" href="#top"><span class="mark" aria-hidden="true">▤</span>Демо кластера</a>
-  <span class="meta">4 узла · 2 шарда · 6 реплик</span>
+  <span class="meta" id="counts"></span>
   <span class="live" id="live">Подключение…</span>
+  <a class="table-link" href="#replicas">Таблица</a>
   <button id="restore" disabled>Восстановить узлы</button>
   <button id="proof" disabled title="Подтвердить записи, остановить все узлы, запустить их и проверить данные">Проверить сохранность</button>
 </div></header>
 <main class="wrap" id="top">
   <div id="error" role="alert" hidden></div>
   <div id="proof-status" role="status" hidden></div>
-  <div id="shards" class="shard-list" aria-label="Выбор шарда"></div>
+  <section class="panel navigator" id="navigator" hidden>
+    <div class="nav-head">
+      <h2>Шарды</h2>
+      <div class="legend">
+        <span class="healthy">В норме <b id="healthy-count"></b></span>
+        <button class="warning" id="warning-next" title="Перейти к следующему шарду с предупреждением">Внимание <b id="warning-count"></b></button>
+        <button class="critical" id="critical-next" title="Перейти к следующему шарду без кворума">Нет кворума <b id="critical-count"></b></button>
+      </div>
+      <form id="lookup" role="search">
+        <input id="query" type="search" aria-label="Шард или узел" placeholder="Шард или узел" autocomplete="off" required>
+        <button>Найти</button>
+      </form>
+    </div>
+    <div class="shard-columns" aria-hidden="true">
+      <span>Шард</span><span>Лидер</span><span>Готовы</span><span>Кворум</span><span>Подтв./с</span><span>Ошибок/с</span>
+    </div>
+    <div id="shards" class="shard-list" role="group" aria-label="Выбор шарда"></div>
+  </section>
   <div class="workspace">
     <div class="column">
       <section class="panel topology">
-        <div class="section-head"><h1 id="topology-title">Состояние кластера</h1><span class="pill" id="quorum">Опрос узлов…</span></div>
-        <div id="map"><canvas id="edges" aria-hidden="true"></canvas>
+        <div class="section-head"><h1 id="topology-title">Состояние кластера</h1><div class="actions"><span class="pill" id="quorum">Опрос узлов…</span><button hidden id="show-all" aria-pressed="false">Все связи</button></div></div>
+        <div id="map">
           <div class="map-label">РЕПЛИКАЦИЯ</div>
-          <button class="node n0"><strong>node-1</strong><small>Опрос…</small></button>
-          <button class="node n1"><strong>node-2</strong><small>Опрос…</small></button>
-          <button class="node n2"><strong>node-3</strong><small>Опрос…</small></button>
-          <button class="node n3"><strong>node-4</strong><small>Опрос…</small></button>
           <span class="map-foot" id="connections"></span>
         </div>
-        <div class="node-detail"><div><strong id="selected">node-1</strong><small id="node-info">Загрузка…</small></div>
+        <div class="node-detail"><div><strong id="selected">—</strong><small id="node-info">Загрузка…</small></div>
           <div class="actions"><button id="network" disabled>Изолировать узел</button><button id="power" class="danger" disabled>Остановить узел</button></div>
         </div>
       </section>
       <section class="panel keys">
-        <div class="section-head"><h2>Проверка репликации</h2><button id="sample-key" disabled>Ключ шарда</button></div>
+        <div class="section-head"><h2 id="keys-title">Проверка репликации</h2><button id="sample-key" disabled>Ключ шарда</button></div>
         <form id="kv">
           <div class="fields"><label>Ключ<input id="key" required maxlength="200" value="demo/message"></label><label>Значение<input id="value" maxlength="800" value="Тестовое значение"></label></div>
           <div class="key-actions"><span id="key-route" role="status">Определение шарда…</span><div class="actions"><button class="primary" type="submit" id="write" disabled>Записать</button><button id="read" type="button" disabled>Прочитать</button></div></div>
@@ -52,6 +66,7 @@
             <div><small>Отправлено RPC/с</small><b id="sent">0</b></div>
             <div><small>Подтверждено/с</small><b id="throughput">0</b></div>
             <div><small>Ошибок/с</small><b id="failures">0</b></div>
+            <div><small>Таймаутов/с</small><b id="timeouts">0</b></div>
             <div><small>Пропущено/с</small><b id="skipped">0</b></div>
             <div><small>p95 подтверждений</small><b id="latency">—</b></div>
           </div>
@@ -69,4 +84,55 @@
     </div>
   </div>
   <details id="proof-details" hidden><summary>Ход и результаты проверки сохранности</summary><div id="proof-readings"></div></details>
-</main></body></html>
+</main>
+<section id="replicas" aria-label="Таблица реплик">
+  <div class="table-bar">
+    <a class="table-link" href="#top">← Обзор</a>
+    <h1>Шарды</h1>
+    <span id="table-count" role="status">Подключение…</span>
+    <div class="table-tools">
+      <input id="filter" type="search" placeholder="Шард или инстанс" aria-label="Поиск по шарду или инстансу" autocomplete="off">
+      <button id="issues" aria-pressed="false">Проблемные</button>
+      <button id="expand">На весь экран</button>
+    </div>
+  </div>
+  <section id="rollout" aria-label="Обновление манифеста" hidden>
+    <div class="rollout-main"><strong id="rollout-generation">Поколение —</strong><span id="rollout-phase" class="rollout-phase">Опрос…</span><strong id="rollout-progress"></strong></div>
+    <div class="rollout-meta"><span>Текущая <code id="current-revision">—</code></span><span>Целевая <code id="target-revision">—</code></span><span id="rollout-changed"></span></div>
+    <p id="rollout-error" role="alert" hidden></p>
+  </section>
+  <div class="table-scroll">
+    <table aria-label="Состояние реплик по колонкам">
+      <thead><tr id="column-head"><th scope="col">Шард</th></tr></thead>
+      <tbody id="matrix"></tbody>
+    </table>
+    <p id="no-matches" hidden>Подходящих шардов нет</p>
+    <div id="final-panels" hidden>
+      <section class="final-card" aria-labelledby="compare-title">
+        <div class="final-card-head"><h2 id="compare-title">Сжатие значений</h2><select id="compare-shard" aria-label="Шард для сравнения"></select></div>
+        <p id="compare-state" role="status">Опрос реплик…</p>
+        <table class="compare" aria-label="Метрики двух реплик"><thead><tr><th>Показатель</th><th>B · <span id="b-mode">—</span></th><th>C · <span id="c-mode">—</span></th></tr></thead><tbody>
+        <tr><th>Логический объём</th><td id="b-logical">—</td><td id="c-logical">—</td></tr><tr><th>Хранится</th><td id="b-stored">—</td><td id="c-stored">—</td></tr><tr class="saved"><th>Экономия от сжатия</th><td id="b-saved">—</td><td id="c-saved">—</td></tr><tr><th>Лимит Go</th><td id="b-limit">—</td><td id="c-limit">—</td></tr><tr><th>RSS процесса</th><td id="b-rss">—</td><td id="c-rss">—</td></tr>
+        </tbody></table>
+      </section>
+      <section class="final-card" aria-labelledby="table-load-title">
+        <div class="final-card-head"><h2 id="table-load-title">Фоновая запись</h2><span id="table-load-label">Пауза</span><button class="primary" id="table-load" disabled>Запустить</button></div>
+        <dl class="table-stats"><div><dt>Подтв./с</dt><dd id="table-ok">0</dd></div><div><dt>Ошибок/с</dt><dd id="table-errors">0</dd></div><div><dt>Таймаутов/с</dt><dd id="table-timeouts">0</dd></div><div><dt>Пропусков/с</dt><dd id="table-skips">0</dd></div><div><dt>p95</dt><dd id="table-p95">—</dd></div></dl>
+        <canvas id="table-chart" role="img" aria-label="График фоновой записи"></canvas>
+        <div class="chart-caption"><span><i class="swatch target"></i>Попытки <i class="swatch sent"></i>RPC <i class="swatch"></i>Подтв. <i class="swatch fail"></i>Ошибки <i class="swatch timeout"></i>Таймауты <i class="swatch skip"></i>Пропуски</span><span>60 с</span></div>
+      </section>
+    </div>
+
+  </div>
+  <dialog id="detail" aria-labelledby="detail-title">
+    <div class="detail-title"><h2 id="detail-title"></h2><button id="dismiss" aria-label="Закрыть" autofocus>×</button></div>
+    <p id="detail-summary"></p>
+    <div id="siblings"></div>
+    <dl id="detail-info"></dl>
+    <p id="affected" hidden></p>
+    <p id="detail-error" role="alert" hidden></p>
+    <div class="actions"><button id="detail-network"></button><button id="detail-power"></button></div>
+    <button id="diagram">Открыть на схеме →</button>
+  </dialog>
+</section>
+</body></html>

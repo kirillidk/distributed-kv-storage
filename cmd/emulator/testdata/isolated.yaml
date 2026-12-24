@@ -1,0 +1,37 @@
+version: 1
+cluster_id: final
+shard_count: 4
+engines_per_node: 1
+
+defaults:
+  listen_host: 127.0.0.1
+  data_dir: ".demo-data/presentation/{node_id}/{shard_id}"
+  restart_delay: 1s
+  shutdown_timeout: 2s
+
+engine_builds:
+  stable:
+    command: [kv-engine, --host, "{listen_host}", --port, "{engine_port}", --metrics-listen, "{metrics_listen_addr}", --memory-limit-mib, "128", --value-compression, none]
+  compressed:
+    command: [kv-engine, --host, "{listen_host}", --port, "{engine_port}", --metrics-listen, "{metrics_listen_addr}", --memory-limit-mib, "128", --value-compression, flate]
+
+nodes:
+  shard-0-a: {connect_host: 127.0.0.1, repl_port: 17001, engine_port: 18010, metrics_port: 19010}
+  shard-0-b: {connect_host: 127.0.0.1, repl_port: 17002, engine_port: 18020, metrics_port: 19020}
+  shard-0-c: {connect_host: 127.0.0.1, repl_port: 17003, engine_port: 18030, metrics_port: 19030}
+  shard-1-a: {connect_host: 127.0.0.1, repl_port: 17011, engine_port: 18010, metrics_port: 19010}
+  shard-1-b: {connect_host: 127.0.0.1, repl_port: 17012, engine_port: 18020, metrics_port: 19020}
+  shard-1-c: {connect_host: 127.0.0.1, repl_port: 17013, engine_port: 18030, metrics_port: 19030}
+  shard-2-a: {connect_host: 127.0.0.1, repl_port: 17021, engine_port: 18010, metrics_port: 19010}
+  shard-2-b: {connect_host: 127.0.0.1, repl_port: 17022, engine_port: 18020, metrics_port: 19020}
+  shard-2-c: {connect_host: 127.0.0.1, repl_port: 17023, engine_port: 18030, metrics_port: 19030}
+  shard-3-a: { connect_host: 127.0.0.1, repl_port: 17031, engine_port: 18010, metrics_port: 19010 }
+  shard-3-b: { connect_host: 127.0.0.1, repl_port: 17032, engine_port: 18020, metrics_port: 19020 }
+  shard-3-c: { connect_host: 127.0.0.1, repl_port: 17033, engine_port: 18030, metrics_port: 19030 }
+
+shards:
+  build: stable
+  columns:
+    a: {}
+    b: {}
+    c: {}

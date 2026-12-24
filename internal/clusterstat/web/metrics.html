@@ -49,6 +49,10 @@
             .card h2 { font-size: 0.85rem; color: var(--muted); margin-bottom: 0.75rem; text-transform: uppercase; }
             canvas { width: 100% !important; max-height: 220px; }
             .footer { margin-top: 1.5rem; color: var(--muted); font-size: 0.8rem; }
+            #comparison { margin: 1rem 0; }
+            .comparison-table { width: 100%; max-width: 48rem; border-collapse: collapse; }
+            .comparison-table :is(th,td) { border-bottom: 1px solid var(--border); padding: .5rem; text-align: right; }
+            .comparison-table th:first-child { text-align: left; }
         </style>
     </head>
 
@@ -87,6 +91,16 @@
 
             <span id="prom-status" class="status">checking…</span>
         </div>
+
+        <section id="comparison" class="card" hidden>
+            <div class="bar">
+                <h2>Value storage comparison</h2>
+                <label>Replica B<select id="compare-b"></select></label>
+                <label>Replica C<select id="compare-c"></select></label>
+            </div>
+            <table class="comparison-table"><thead><tr><th>Metric</th><th>B</th><th>C</th></tr></thead><tbody id="comparison-values"></tbody></table>
+            <p id="comparison-note" class="footer" role="status"></p>
+        </section>
 
         <div class="grid">
             <div class="card"><h2>RPS (requests / s)</h2><canvas id="chart-rps"></canvas></div>
@@ -242,6 +256,50 @@
                 }
             }
 
+            let activeComparison;
+
+            async function loadComparison() {
+                const b = document.getElementById('compare-b'), c = document.getElementById('compare-c');
+                if (!b.value || !c.value) return;
+                activeComparison?.abort();
+                activeComparison = new AbortController();
+                const {signal} = activeComparison;
+                const end = Math.floor(Date.now() / 1000);
+                const names = ['kvengine_value_logical_bytes','kvengine_value_stored_bytes','kvengine_memory_limit_bytes','process_resident_memory_bytes','kvengine_applied_offset_bytes'];
+                const values = await Promise.all([b.value,c.value].map(async selection => {
+                    const [node, shard] = JSON.parse(selection), labels = `node_id=${JSON.stringify(node)},shard_id=${JSON.stringify(shard)}`;
+                    return Promise.all(names.map(async name => {
+                        try { const samples = await promQuery(`${name}{${labels}}`, end-120, end, '10s', signal); return samples.at(-1)?.v ?? null; }
+                        catch { return null; }
+                    }));
+                }));
+                if (signal.aborted) return;
+                const [bn,bs] = JSON.parse(b.value), [cn,cs] = JSON.parse(c.value);
+                const comparable = bn !== cn && bs === cs && values[0][0] !== null && values[0][0] === values[1][0] && values[0][4] !== null && values[0][4] === values[1][4];
+                const labels = ['Logical value bytes','Stored value bytes','Go memory limit','Process RSS','Applied offset'];
+                const format = value => value === null ? '—' : Number(value).toLocaleString() + ' B';
+                const rows = labels.map((label,i) => [label,format(values[0][i]),format(values[1][i])]);
+                rows.push(['Savings', comparable && values[0][0] > 0 && values[0][1] != null ? (100*(1-values[0][1]/values[0][0])).toFixed(1)+'%' : '—', comparable && values[1][0] > 0 && values[1][1] != null ? (100*(1-values[1][1]/values[1][0])).toFixed(1)+'%' : '—']);
+                document.getElementById('comparison-values').replaceChildren(...rows.map(row => { const tr=document.createElement('tr'); tr.append(...row.map((value,i) => { const cell=document.createElement(i?'td':'th'); cell.textContent=value; return cell; })); return tr; }));
+                document.getElementById('comparison-note').textContent = comparable ? 'Equal logical bytes and applied offset' : 'Savings require equal logical bytes and applied offsets';
+            }
+
+            async function initComparison() {
+                const status = await fetch('/api/v1/metrics/status');
+                if (!status.ok || !(await status.json()).configured) return;
+                const b=document.getElementById('compare-b'), c=document.getElementById('compare-c');
+                for (const option of replicaSelect.options) { b.add(option.cloneNode(true)); c.add(option.cloneNode(true)); }
+                const find = column => [...b.options].find(option => { const [node, shard] = JSON.parse(option.value); return shard === 'shard-0' && node.endsWith('-'+column); });
+                b.value = find('b')?.value || b.options[0].value;
+                const [, shard] = JSON.parse(b.value);
+                const peer = [...c.options].find(option => option.value !== b.value && JSON.parse(option.value)[1] === shard);
+                c.value = find('c')?.value || peer?.value || c.options[0].value;
+                document.getElementById('comparison').hidden = false;
+                b.onchange = c.onchange = loadComparison;
+                await loadComparison();
+                setInterval(loadComparison, 15000);
+            }
+
             function changeSelection() {
                 setStatus('Loading…');
                 for (const chart of Object.values(charts)) applySeries(chart, []);
@@ -250,6 +308,14 @@
 
             (async function init() {
                 try {
+                    await loadReplicas();
+                    if (!replicaSelect.value) {
+                        setStatus('No engine replicas in the manifest', 'err');
+                        return;
+                    }
+                    initComparison().catch(error => {
+                        document.getElementById('comparison-note').textContent = error.message;
+                    });
                     if (typeof Chart !== 'function') throw new Error('Chart.js could not load');
                     ensureChart('chart-rps', 'RPS', '#7eb8ff');
                     ensureMulti('chart-lat', [
@@ -264,12 +330,10 @@
                     ensureChart('chart-offset', 'offset', '#7eb8ff');
                     ensureChart('chart-entries', 'entries', '#ffcc66');
                     ensureChart('chart-go', 'goroutines', '#c3a6ff');
-                    await loadReplicas();
-                    if (!replicaSelect.value) {
-                        setStatus('No engine replicas in the manifest', 'err');
-                        return;
-                    }
-                    document.getElementById('refresh').onclick = loadCharts;
+                    document.getElementById('refresh').onclick = () => {
+                        loadCharts();
+                        if (!document.getElementById('comparison').hidden) loadComparison();
+                    };
                     for (const selector of [replicaSelect, document.getElementById('method'), document.getElementById('range')]) {
                         selector.onchange = changeSelection;
                     }

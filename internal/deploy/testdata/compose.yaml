@@ -1,0 +1,32 @@
+version: 1
+cluster_id: demo
+shard_count: 2
+engines_per_node: 2
+
+defaults:
+  restart_delay: 1s
+  shutdown_timeout: 5s
+  listen_host: 0.0.0.0
+  repl_port: 7001
+  engine_port: 8000
+  metrics_port: 12000
+  data_dir: "/var/lib/repl/{node_id}/{shard_id}"
+  log_dir: "/var/log/distributed-kv/{node_id}"
+
+engine_builds:
+  kv-local:
+    command: [kv-engine, --host, "{listen_host}", --port, "{engine_port}", --metrics-listen, "{metrics_listen_addr}"]
+  kv-metrics:
+    command: [kv-engine, --host, "{listen_host}", --port, "{engine_port}", --metrics-listen, "{metrics_listen_addr}", --memory-limit-mib, "128"]
+
+nodes:
+  shard-0-1-a: {connect_host: node-a}
+  shard-0-1-b: {connect_host: node-b}
+  shard-0-1-c: {connect_host: node-c}
+
+shards:
+  build: kv-local
+  columns:
+    a: {}
+    b: {}
+    c: {}

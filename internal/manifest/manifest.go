@@ -106,7 +106,7 @@ func Load(path string) (*Manifest, error) {
 	return m, nil
 }
 
-// Decode resolves either version 1 form to the explicit manifest used by services.
+// Decode resolves any version 1 form to the explicit manifest used by services.
 func Decode(reader io.Reader) (*Manifest, error) {
 	data, err := io.ReadAll(reader)
 	if err != nil {
@@ -127,14 +127,21 @@ func Decode(reader io.Reader) (*Manifest, error) {
 	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
 		return nil, errors.New("expected a YAML mapping")
 	}
-	var explicit, compact bool
+	var explicit bool
+	var layouts int
 	fields := doc.Content[0].Content
 	for i := 0; i < len(fields); i += 2 {
 		switch fields[i].Value {
 		case "shards":
+			// With shard_count, shards is a settings map. The expanded
+			// manifest instead contains an explicit list of shards.
+			if fields[i+1].ShortTag() == "!!map" {
+				continue
+			}
 			explicit = true
-		case "shard_sets":
-			compact = true
+			layouts++
+		case "shard_sets", "shard_count":
+			layouts++
 		case "cluster_id":
 			var id yamlText
 			if err := fields[i+1].Decode(&id); err != nil {
@@ -142,10 +149,21 @@ func Decode(reader io.Reader) (*Manifest, error) {
 			}
 		}
 	}
-	if explicit == compact {
-		return nil, errors.New("specify exactly one of shards and shard_sets")
+	if layouts != 1 {
+		return nil, errors.New("specify exactly one of shard_count, shard_sets or an explicit shards list")
 	}
 
+	if !explicit {
+		if err := validateYAMLKeys(doc.Content[0]); err != nil {
+			return nil, err
+		}
+		if upgradeBuildKeys(doc.Content[0], false) {
+			data, err = yaml.Marshal(&doc)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 	decoder = yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	var m Manifest
@@ -154,9 +172,6 @@ func Decode(reader io.Reader) (*Manifest, error) {
 			return nil, err
 		}
 	} else {
-		if err := validateYAMLKeys(doc.Content[0]); err != nil {
-			return nil, err
-		}
 		var spec compactManifest
 		if err := decoder.Decode(&spec); err != nil {
 			return nil, err

@@ -17,6 +17,7 @@ import (
 
 	kvv1 "github.com/kirillidk/distributed-kv-storage/api/gen/go/kv/v1"
 	replv1 "github.com/kirillidk/distributed-kv-storage/api/gen/go/repl/v1"
+	"github.com/kirillidk/distributed-kv-storage/api/manifestauth"
 	"github.com/kirillidk/distributed-kv-storage/internal/manifest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -31,11 +32,12 @@ func TestManifestRolloutSurvivesReplCrash(t *testing.T) {
 	}
 	dir := t.TempDir()
 	replBin := buildTestBinary(t, dir, "repl")
+	kvctlBin := buildTestBinary(t, dir, "kvctl")
 	engineBin := buildTestBinary(t, dir, "kv-engine")
 	proxyBin := buildTestBinary(t, dir, "grpc-proxy")
 	statBin := buildTestBinary(t, dir, "clusterstat")
 	const token = "test-token-for-this-local-rollout"
-	t.Setenv(ManifestTokenEnv, token)
+	t.Setenv(manifestauth.TokenEnv, token)
 
 	reserve, release := reserveRolloutPorts(t)
 	var nodes strings.Builder
@@ -47,20 +49,20 @@ func TestManifestRolloutSurvivesReplCrash(t *testing.T) {
 	defaultMetrics, err := net.Listen("tcp", "127.0.0.1:2112")
 	if err == nil {
 		t.Cleanup(func() { defaultMetrics.Close() })
-		metricsSetup = "    columns: {a: {replica_overrides: {shard-a: {profile: stable}}}}"
+		metricsSetup = "    columns: {a: {replica_overrides: {shard-a: {build: stable}}}}"
 	} else {
 		t.Logf("using computed metrics ports for all engines: %v", err)
 	}
 	body := fmt.Sprintf(`version: 1
 cluster_id: rollout
 defaults: {restart_delay: 50ms, shutdown_timeout: 1s, listen_host: 127.0.0.1, data_dir: %q, log_dir: %q}
-engine_profiles:
+engine_builds:
   stable: {command: [%q, --port, "{engine_port}"]}
   metrics: {command: [%q, --port, "{engine_port}", --metrics-listen, "{metrics_listen_addr}"]}
 nodes:
 %sshard_sets:
   - ids: [shard-b, shard-a]
-    profile: metrics
+    build: metrics
     placement: {voters: [c, b, a]}
 %s
 `, filepath.Join(dir, "{node_id}", "{shard_id}"), filepath.Join(dir, "{node_id}", "logs"),
@@ -180,8 +182,26 @@ nodes:
 	canaryPath := save("canary.yaml", &canary)
 	_, err = clients["a"].ApplyManifest(ctx, &replv1.ApplyManifestRequest{ClusterId: base.ClusterID})
 	require.Equal(t, codes.Unauthenticated, status.Code(err))
-	apply := func(current, desired string) ([]byte, error) {
-		return exec.CommandContext(ctx, replBin, "manifest", "apply", "--current", current, "--desired", desired, "--timeout", "40s").CombinedOutput()
+	_, err = clients["a"].PreviewManifest(ctx, &replv1.PreviewManifestRequest{ClusterId: base.ClusterID})
+	require.Equal(t, codes.Unauthenticated, status.Code(err))
+	runApply := func(desired, answer string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, kvctlBin, "_apply", "--timeout", "40s", "-f", desired)
+		cmd.Stdin = strings.NewReader(answer)
+		return cmd.CombinedOutput()
+	}
+	for _, answer := range []string{"n\n", "", "\n"} {
+		out, err := runApply(canaryPath, answer)
+		require.NoError(t, err, "%s", out)
+		require.Contains(t, string(out), "shard-a")
+		require.Contains(t, string(out), "[y/N]")
+		require.Contains(t, string(out), "Cancelled")
+		before, err := clients["a"].GetManifestStatus(ctx, &replv1.GetManifestStatusRequest{ClusterId: base.ClusterID})
+		require.NoError(t, err)
+		require.Nil(t, before.Operation)
+		require.Equal(t, base.Revision(), before.CurrentRevision)
+	}
+	apply := func(desired string) ([]byte, error) {
+		return runApply(desired, "y\n")
 	}
 	// Put the canary on the leader to exercise the real handoff path.
 	var leaderTerm uint64
@@ -199,7 +219,7 @@ nodes:
 			request := &replv1.TransferShardLeadershipRequest{
 				ClusterId: base.ClusterID, NodeId: id, ShardId: "shard-a", SuccessorId: "a", Term: current.GetTerm(),
 			}
-			signed, err := signedManifestContext(rpc, token, replv1.ReplAdminService_TransferShardLeadership_FullMethodName, request)
+			signed, err := manifestauth.Sign(rpc, token, replv1.ReplAdminService_TransferShardLeadership_FullMethodName, request)
 			if err == nil {
 				_, _ = clients[id].TransferShardLeadership(signed, request)
 			}
@@ -210,7 +230,7 @@ nodes:
 	}, "coordinator leads shard-a")
 	waitApply := make(chan error, 1)
 	go func() {
-		output, err := apply(initialPath, canaryPath)
+		output, err := apply(canaryPath)
 		if err != nil {
 			err = fmt.Errorf("%w\n%s", err, output)
 		}
@@ -266,8 +286,10 @@ nodes:
 	require.GreaterOrEqual(t, canaryReady.GetAppliedOffset(), canaryReady.GetRecoveryOffset())
 	updatedPID := canaryReady.GetPid()
 	get("alpha", "during")
-	output, err := apply(initialPath, canaryPath)
+	output, err := apply(canaryPath)
 	require.NoError(t, err, "%s", output)
+	require.Contains(t, string(output), "No changes")
+	require.NotContains(t, string(output), "[y/N]")
 	require.Equal(t, updatedPID, replica("a", "shard-a").GetPid())
 
 	column := canary.Canonical()
@@ -275,7 +297,7 @@ nodes:
 	siblingEngine.Command = append([]string{wrapper, gate}, siblingEngine.Command...)
 	columnPath := save("column.yaml", &column)
 	sibling = replica("a", "shard-b").GetPid()
-	output, err = apply(canaryPath, columnPath)
+	output, err = apply(columnPath)
 	require.NoError(t, err, "%s", output)
 	require.Equal(t, updatedPID, replica("a", "shard-a").GetPid())
 	newSibling := replica("a", "shard-b").GetPid()
@@ -286,14 +308,14 @@ nodes:
 	timeoutOnly := column.Canonical()
 	timeoutOnly.Shards[1].Replicas[0].Engine.RestartDelay.Duration = 125 * time.Millisecond
 	timeoutPath := save("timeout.yaml", &timeoutOnly)
-	output, err = apply(columnPath, timeoutPath)
+	output, err = apply(timeoutPath)
 	require.NoError(t, err, "%s", output)
 	require.Equal(t, newSibling, replica("a", "shard-b").GetPid())
 
 	bad := timeoutOnly.Canonical()
 	bad.Shards[1].Replicas[0].Engine.Command[0] = filepath.Join(dir, "missing-engine")
 	badPath := save("bad.yaml", &bad)
-	output, err = apply(timeoutPath, badPath)
+	output, err = apply(badPath)
 	require.Error(t, err)
 	require.Contains(t, string(output), "cannot start desired engine")
 	require.Equal(t, newSibling, replica("a", "shard-b").GetPid())
@@ -302,7 +324,7 @@ nodes:
 	require.Equal(t, "a", failed.GetFailedNodeId())
 	require.Equal(t, replv1.ManifestOperationPhase_MANIFEST_OPERATION_PHASE_FAILED, failed.GetPhase())
 	require.NoError(t, os.Symlink(wrapper, bad.Shards[1].Replicas[0].Engine.Command[0]))
-	output, err = apply(timeoutPath, badPath)
+	output, err = apply(badPath)
 	require.NoError(t, err, "%s", output)
 	require.NotEqual(t, newSibling, replica("a", "shard-b").GetPid())
 	get("beta", "sibling")

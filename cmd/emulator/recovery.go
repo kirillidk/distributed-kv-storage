@@ -42,7 +42,9 @@ type proofState struct {
 func (c *cluster) restore() error {
 	var failures error
 	for i := range c.nodes {
-		c.setNetwork(i, true)
+		if !c.directPeers {
+			failures = errors.Join(failures, c.setNetwork(i, true))
+		}
 		failures = errors.Join(failures, c.start(i))
 	}
 	return failures
@@ -76,7 +78,7 @@ func (c *cluster) beginProof() {
 	c.busy = true
 	c.rate = 0
 	c.proof = proofState{Stage: "writing", Message: "Ожидаем завершения нагрузки и подтверждаем контрольные записи"}
-	c.log("Проверка сохранности начата")
+	c.log("Durability check started")
 	c.mu.Unlock()
 	c.workers.Go(func() {
 		ctx, cancel := context.WithCancel(c.ctx)
@@ -89,9 +91,9 @@ func (c *cluster) beginProof() {
 		defer c.mu.Unlock()
 		c.busy = false
 		if err != nil {
+			c.log("Durability check failed during stage " + c.proof.Stage)
 			c.proof.Stage = "failed"
 			c.proof.Message = "Проверка не завершена: " + err.Error()
-			c.log(c.proof.Message)
 		}
 	})
 }
@@ -126,17 +128,8 @@ func (c *cluster) proveDurability(ctx context.Context) error {
 	for i, group := range c.shards {
 		key := exampleKey(fmt.Sprintf("demo/durable/%d", stamp), i, len(c.shards))
 		value := fmt.Sprintf("saved-%s-%d", group.ID, stamp)
-		writeCtx, stopWrite := context.WithTimeout(ctx, 10*time.Second)
-		var writeErr error
-		err := waitFor(writeCtx, func() bool {
-			call, cancel := context.WithTimeout(writeCtx, time.Second)
-			defer cancel()
-			writeErr = c.write(call, key, value)
-			return writeErr == nil
-		})
-		stopWrite()
-		if err != nil {
-			return fmt.Errorf("контрольная запись %s: %w", group.ID, errors.Join(err, writeErr))
+		if err := c.writeProofKey(ctx, group, key, value); err != nil {
+			return fmt.Errorf("контрольная запись %s: %w", group.ID, err)
 		}
 
 		results[i] = proofResult{Shard: group.ID, Key: key, Value: value}
@@ -150,11 +143,12 @@ func (c *cluster) proveDurability(ctx context.Context) error {
 	// Engine offsets measure applied payload bytes, independently of WAL framing.
 	// Capture the largest applied offset per shard before the cold restart.
 	targets := make(map[string]uint64, len(c.shards))
-	for _, replica := range c.recoveryProgress(ctx, nil) {
+	// Use the last successful poll. A fresh RPC can fail and lose the target.
+	c.mu.Lock()
+	for _, replica := range c.proof.Recovery {
 		targets[replica.Shard] = max(targets[replica.Shard], replica.Applied)
 	}
 
-	c.mu.Lock()
 	c.proof.Results = results
 	c.proof.Stage = "stopping"
 	c.proof.Message = "Контрольные записи подтверждены. Останавливаем все процессы узлов"
@@ -170,7 +164,7 @@ func (c *cluster) proveDurability(ctx context.Context) error {
 	c.proof.Stage = "stopped"
 	c.proof.Recovery = nil
 	c.proof.Message = "Все узлы остановлены. Данные сохранены в WAL"
-	c.log("Все процессы узлов остановлены для проверки сохранности")
+	c.log("All nodes stopped for the durability check")
 	c.mu.Unlock()
 	// Keep the fully stopped cluster visible for one UI polling interval.
 	timer := time.NewTimer(time.Second)
@@ -193,9 +187,44 @@ func (c *cluster) proveDurability(ctx context.Context) error {
 
 	c.mu.Lock()
 	c.proof.Stage = "verified"
-	c.proof.Message = "Сохранность подтверждена на всех 6 репликах после остановки всех узлов"
-	c.log(c.proof.Message)
+	c.proof.Message = "Сохранность подтверждена на всех репликах после остановки всех узлов"
+	c.log("Durability verified on all replicas after a full cluster restart")
 	c.mu.Unlock()
+	return nil
+}
+
+// In proxy mode, wait for leadership before issuing the single write.
+func (c *cluster) writeProofKey(ctx context.Context, group *shard, key, value string) error {
+	wait, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	write := func() error {
+		call, cancel := context.WithTimeout(wait, time.Second)
+		defer cancel()
+		return c.write(call, key, value)
+	}
+	if c.writeClient != nil {
+		if err := waitFor(wait, func() bool {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			for _, r := range group.Replicas {
+				if r.Ready && r.Leader {
+					return true
+				}
+			}
+			return false
+		}); err != nil {
+			return err
+		}
+		return write()
+	}
+	var writeErr error
+	err := waitFor(wait, func() bool {
+		writeErr = write()
+		return writeErr == nil
+	})
+	if err != nil {
+		return errors.Join(err, writeErr)
+	}
 	return nil
 }
 
@@ -241,7 +270,7 @@ func (c *cluster) recoveryProgress(ctx context.Context, targets map[string]uint6
 				}
 				row.Applied = offset.GetOffset()
 				ready, err := health.NewHealthClient(r.engine).Check(call, &health.HealthCheckRequest{})
-				row.Ready = err == nil && ready.GetStatus() == health.HealthCheckResponse_SERVING
+				row.Ready = err == nil && ready.GetStatus() == health.HealthCheckResponse_SERVING && row.Applied >= row.Target
 				row.Code = status.Code(err).String()
 			})
 		}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"sync"
 
@@ -32,15 +33,22 @@ type replicaRuntime struct {
 	manifestState        *manifestState
 	guardPath            string
 	setRaftHealth        func(bool)
+	initialVoters        []string
+	initialVotersByShard map[string][]string
 }
 
-func (r *replicaRuntime) open(peerConns map[string]*grpc.ClientConn) (err error) {
+func (r *replicaRuntime) open(peerConns map[string]*grpc.ClientConn, timing raftTiming) (err error) {
 	local := r.placement
 	if err := ensureDirectory(local.DataDir); err != nil {
 		return fmt.Errorf("create data directory: %w", err)
 	}
 	walPath := filepath.Join(local.DataDir, "wal")
-	wal, err := OpenWAL(walPath)
+	statePath := walPath + ".raft-state"
+	hard, err := loadRaftState(statePath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("open Raft state: %w", err)
+	}
+	wal, err := openWAL(walPath, hard.CommitIndex)
 	if err != nil {
 		return err
 	}
@@ -74,11 +82,25 @@ func (r *replicaRuntime) open(peerConns map[string]*grpc.ClientConn) (err error)
 		}
 		peers[peer.ID] = raftv1.NewRaftServiceClient(conn)
 	}
-	raft, err := newRaftNode(local.NodeID, peers, wal, walPath+".raft-state", defaultRaftTiming, r.logger)
+	var raft *raftNode
+	initialVoters := r.initialVoters
+	if r.initialVotersByShard != nil {
+		initialVoters = r.initialVotersByShard[local.Shard.ShardID]
+	}
+	if len(initialVoters) != 0 {
+		raft, err = newRaftNodeWithVoters(local.NodeID, peers, initialVoters, wal, statePath, timing, r.logger)
+	} else {
+		raft, err = newRaftNode(local.NodeID, peers, wal, statePath, timing, r.logger)
+	}
 	if err != nil {
 		return err
 	}
 	raft.clusterID, raft.shardID = local.Shard.ClusterID, local.Shard.ShardID
+	raft.setPeerAddress(local.NodeID, r.replAddr)
+	for _, peer := range local.Peers {
+		raft.setPeerAddress(peer.ID, peer.Repl.ConnectAddr)
+	}
+	raft.applyConfigurationTransport(raft.configuration)
 	r.raft = raft
 	r.engineConn = engineConn
 	r.proposals = &proposalServer{wal: wal, raft: raft, engine: enginev1.NewEngineServiceClient(engineConn)}
@@ -122,7 +144,7 @@ func (r *replicaRuntime) registerHealth(healthServer *health.Server, onlyReplica
 }
 
 func (r *replicaRuntime) close() error {
-	return errors.Join(r.engineConn.Close(), r.proposals.wal.Close())
+	return errors.Join(r.raft.closeDynamicPeers(), r.engineConn.Close(), r.proposals.wal.Close())
 }
 
 func (r *replicaRuntime) run(parent context.Context) error {

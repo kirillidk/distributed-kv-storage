@@ -37,9 +37,33 @@ message RequestVoteResponse {
   bool vote_granted = 2;
 }
 
+enum LogEntryKind {
+  // The default is an opaque engine command, including entries from older peers.
+  LOG_ENTRY_KIND_UNSPECIFIED = 0;
+  LOG_ENTRY_KIND_CONFIGURATION = 1;
+  // Establishes a current-term commit boundary when resuming a transition.
+  LOG_ENTRY_KIND_NOOP = 2;
+}
+
+message Configuration {
+  uint32 version = 1;
+  // Empty for a stable configuration. Otherwise both sets require a majority.
+  repeated string old_voters = 2;
+  repeated string voters = 3;
+  repeated PeerAddress peer_addresses = 4;
+}
+
+message PeerAddress {
+  string node_id = 1;
+  string repl_address = 2;
+}
+
 message LogEntry {
   uint64 term = 1;
+  // Populated only for engine commands. Legacy receivers reject empty payloads.
   bytes payload = 2;
+  LogEntryKind kind = 3;
+  Configuration configuration = 4;
 }
 
 message AppendEntriesRequest {
@@ -53,10 +77,15 @@ message AppendEntriesRequest {
   uint64 leader_commit = 6;
   string cluster_id = 7;
   string shard_id = 8;
+  // Lets a known transport peer elected in a newer configuration catch up a
+  // follower whose local log still predates that peer's admission.
+  Configuration leader_configuration = 9;
 }
 
 message AppendEntriesResponse {
   uint64 term = 1;
   // True only after the matching prefix, including entries, is durable.
   bool success = 2;
+  // Zero for peers that cannot process configuration and no-op records.
+  uint32 membership_version = 3;
 }

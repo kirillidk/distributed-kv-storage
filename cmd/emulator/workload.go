@@ -28,6 +28,7 @@ type sample struct {
 	Skipped   int     `json:"skipped"`
 	OK        int     `json:"ok"`
 	Failed    int     `json:"failed"`
+	Timeouts  int     `json:"timeouts"`
 	P95       float64 `json:"p95"`
 }
 
@@ -50,12 +51,29 @@ func exampleKey(prefix string, index, count int) string {
 	}
 }
 
-func loadKeys(index, count, size int) []string {
-	keys := make([]string, 0, size)
-	for suffix := 0; len(keys) < size; suffix++ {
-		key := fmt.Sprintf("load/key/%d", suffix)
-		if sharding.ForKey([]byte(key), uint32(count)) == uint32(index) {
-			keys = append(keys, key)
+// Distribute one stream of candidate keys across all shards. Scanning
+// the same stream separately per shard makes setup quadratic in shard count.
+func loadKeys(count, size int) [][]string {
+	return keysByShard("load/key/", count, size)
+}
+
+func keysByShard(prefix string, count, size int) [][]string {
+	keys := make([][]string, count)
+	if size == 0 {
+		return keys
+	}
+	for i := range keys {
+		keys[i] = make([]string, 0, size)
+	}
+	for suffix, full := 0, 0; full < count; suffix++ {
+		key := fmt.Sprintf("%s%d", prefix, suffix)
+		i := sharding.ForKey([]byte(key), uint32(count))
+		if len(keys[i]) == size {
+			continue
+		}
+		keys[i] = append(keys[i], key)
+		if len(keys[i]) == size {
+			full++
 		}
 	}
 	return keys
@@ -66,11 +84,13 @@ func (c *cluster) monitor(ctx context.Context) {
 	defer tick.Stop()
 	for {
 		var probes sync.WaitGroup
+		c.mu.Lock()
 		for _, group := range c.shards {
 			for _, r := range group.Replicas {
 				probes.Go(func() { c.probe(ctx, group, r) })
 			}
 		}
+		c.mu.Unlock()
 		probes.Wait()
 		select {
 		case <-ctx.Done():
@@ -101,7 +121,7 @@ func (c *cluster) probe(parent context.Context, group *shard, r *replica) {
 	r.Ready = ready.GetStatus() == health.HealthCheckResponse_SERVING
 	leader := role.GetStatus() == health.HealthCheckResponse_SERVING
 	if leader && !r.Leader {
-		c.log(group.ID + " · " + n.Name + " сообщает о лидерстве")
+		c.log(n.Name + " reports leadership for " + group.ID)
 	}
 	r.Leader = leader
 	if err == nil {
@@ -116,6 +136,14 @@ func (c *cluster) write(ctx context.Context, key, value string) error {
 }
 
 func (c *cluster) writeRequest(ctx context.Context, key, value string, onSend func()) error {
+	if c.writeClient != nil {
+		if onSend != nil {
+			onSend()
+		}
+		_, err := c.writeClient.Set(ctx, &kvv1.SetRequest{Key: []byte(key), Value: []byte(value)})
+		return err
+	}
+
 	group := c.shardForKey(key)
 	group.routeMu.Lock()
 	first := group.route
@@ -158,13 +186,21 @@ type reading struct {
 }
 
 func (c *cluster) read(ctx context.Context, key string) []reading {
+	if c.power != nil {
+		resp, err := c.writeClient.Get(ctx, &kvv1.GetRequest{Key: []byte(key)})
+		return []reading{{"proxy", string(resp.GetValue()), status.Code(err).String()}}
+	}
 	group := c.shardForKey(key)
-	rows := make([]reading, len(group.Replicas))
+	c.mu.Lock()
+	replicas := group.Replicas
+	nodes := c.nodes
+	c.mu.Unlock()
+	rows := make([]reading, len(replicas))
 	var requests sync.WaitGroup
-	for i, r := range group.Replicas {
+	for i, r := range replicas {
 		requests.Go(func() {
 			resp, err := kvv1.NewKVServiceClient(r.engine).Get(ctx, &kvv1.GetRequest{Key: []byte(key)})
-			rows[i] = reading{fmt.Sprintf("node-%d", r.Node+1), string(resp.GetValue()), status.Code(err).String()}
+			rows[i] = reading{nodes[r.Node].Name, string(resp.GetValue()), status.Code(err).String()}
 		})
 	}
 	requests.Wait()
@@ -179,9 +215,9 @@ func (c *cluster) setRate(rate int) {
 	}
 	c.rate = rate
 	if rate == 0 {
-		c.log("Нагрузка остановлена")
+		c.log("Load stopped")
 	} else {
-		c.log(fmt.Sprintf("Нагрузка: %d попыток/с", rate))
+		c.log(fmt.Sprintf("Load set to %d attempts/s", rate))
 	}
 }
 
@@ -189,12 +225,13 @@ func (c *cluster) configureLoad(rate, keys, size int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if keys != c.keyCount {
+		byShard := loadKeys(len(c.shards), keys)
 		for index, group := range c.shards {
-			group.LoadKeys = loadKeys(index, len(c.shards), keys)
+			group.LoadKeys = byShard[index]
 		}
 	}
 	c.keyCount, c.valueBytes, c.rate = keys, size, rate
-	c.log(fmt.Sprintf("Нагрузка: %d попыток/с, %d ключей на шард, %d байт", rate, keys, size))
+	c.log(fmt.Sprintf("Load set to %d attempts/s, %d keys per shard, %d bytes per value", rate, keys, size))
 }
 
 func (c *cluster) generateLoad(ctx context.Context) {
@@ -284,11 +321,15 @@ func (c *cluster) generateLoad(ctx context.Context) {
 					c.mu.Lock()
 					defer c.mu.Unlock()
 					c.activeLoad--
-					if err != nil {
+					switch status.Code(err) {
+					case codes.DeadlineExceeded:
 						group.metrics.pending.Failed++
-					} else {
+						group.metrics.pending.Timeouts++
+					case codes.OK:
 						group.metrics.pending.OK++
 						group.metrics.durations = append(group.metrics.durations, time.Since(start))
+					default:
+						group.metrics.pending.Failed++
 					}
 				})
 			}

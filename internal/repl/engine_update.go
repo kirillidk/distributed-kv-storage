@@ -81,7 +81,9 @@ func (r *replicaRuntime) updateStatus() *replv1.ManifestReplicaStatus {
 	if running {
 		applied = r.proposals.observed.Load()
 	}
+	config := raft.CommittedConfig
 	return &replv1.ManifestReplicaStatus{
+		CommittedVoters: slices.Clone(config.Voters), Joint: len(config.OldVoters) != 0,
 		ShardId: r.placement.Shard.ShardID, ColumnId: r.placement.Column(),
 		EngineRevision: c.want.Engine.Revision(), Generation: c.want.Generation,
 		Ready:         running && !c.want.Updating && r.proposals.serving.Load(),

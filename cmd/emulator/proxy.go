@@ -47,7 +47,7 @@ func newProxy(target string) (*peerProxy, error) {
 
 func (p *peerProxy) forward(src net.Conn) {
 	defer src.Close()
-	dst, err := net.DialTimeout("tcp4", p.target, 300*time.Millisecond)
+	dst, err := net.DialTimeout("tcp", p.target, 300*time.Millisecond)
 	p.mu.Lock()
 	_, active := p.active[src]
 	if err != nil || !active {

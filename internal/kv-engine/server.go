@@ -412,7 +412,7 @@ func expiresAtFromTTL(ttl, now uint64) (uint64, error) {
 }
 
 func newServer(storage Storage, timeSource TimeSource) *server {
-	s := &server{storage: storage, shard: sharding.Assignment{Count: 1}, timeSource: timeSource, ready: true, health: health.NewServer(), metrics: newMetrics()}
+	s := &server{storage: storage, shard: sharding.Assignment{Count: 1}, timeSource: timeSource, ready: true, health: health.NewServer(), metrics: newMetrics(storage)}
 	s.health.SetServingStatus("", healthgrpc.HealthCheckResponse_SERVING)
 	s.metrics.setReadiness(true)
 	s.metrics.entriesCount.Set(float64(storage.EntryCount()))

@@ -20,10 +20,13 @@ const _ = grpc.SupportPackageIsVersion9
 
 const (
 	ReplAdminService_ReadLogs_FullMethodName                = "/repl.v1.ReplAdminService/ReadLogs"
+	ReplAdminService_PreviewManifest_FullMethodName         = "/repl.v1.ReplAdminService/PreviewManifest"
 	ReplAdminService_ApplyManifest_FullMethodName           = "/repl.v1.ReplAdminService/ApplyManifest"
 	ReplAdminService_GetManifestStatus_FullMethodName       = "/repl.v1.ReplAdminService/GetManifestStatus"
 	ReplAdminService_ReplaceEngine_FullMethodName           = "/repl.v1.ReplAdminService/ReplaceEngine"
 	ReplAdminService_TransferShardLeadership_FullMethodName = "/repl.v1.ReplAdminService/TransferShardLeadership"
+	ReplAdminService_JoinShard_FullMethodName               = "/repl.v1.ReplAdminService/JoinShard"
+	ReplAdminService_GetJoinStatus_FullMethodName           = "/repl.v1.ReplAdminService/GetJoinStatus"
 )
 
 // ReplAdminServiceClient is the client API for ReplAdminService service.
@@ -33,10 +36,14 @@ const (
 // ReplAdminService exposes diagnostics and coordinates engine rollouts.
 type ReplAdminServiceClient interface {
 	ReadLogs(ctx context.Context, in *ReadLogsRequest, opts ...grpc.CallOption) (*ReadLogsResponse, error)
+	// Authenticated, read-only comparison against the coordinator's applied state.
+	PreviewManifest(ctx context.Context, in *PreviewManifestRequest, opts ...grpc.CallOption) (*PreviewManifestResponse, error)
 	ApplyManifest(ctx context.Context, in *ApplyManifestRequest, opts ...grpc.CallOption) (*ApplyManifestResponse, error)
 	GetManifestStatus(ctx context.Context, in *GetManifestStatusRequest, opts ...grpc.CallOption) (*GetManifestStatusResponse, error)
 	ReplaceEngine(ctx context.Context, in *ReplaceEngineRequest, opts ...grpc.CallOption) (*ReplaceEngineResponse, error)
 	TransferShardLeadership(ctx context.Context, in *TransferShardLeadershipRequest, opts ...grpc.CallOption) (*TransferShardLeadershipResponse, error)
+	JoinShard(ctx context.Context, in *JoinShardRequest, opts ...grpc.CallOption) (*JoinShardResponse, error)
+	GetJoinStatus(ctx context.Context, in *GetJoinStatusRequest, opts ...grpc.CallOption) (*GetJoinStatusResponse, error)
 }
 
 type replAdminServiceClient struct {
@@ -51,6 +58,16 @@ func (c *replAdminServiceClient) ReadLogs(ctx context.Context, in *ReadLogsReque
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ReadLogsResponse)
 	err := c.cc.Invoke(ctx, ReplAdminService_ReadLogs_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *replAdminServiceClient) PreviewManifest(ctx context.Context, in *PreviewManifestRequest, opts ...grpc.CallOption) (*PreviewManifestResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PreviewManifestResponse)
+	err := c.cc.Invoke(ctx, ReplAdminService_PreviewManifest_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -97,6 +114,26 @@ func (c *replAdminServiceClient) TransferShardLeadership(ctx context.Context, in
 	return out, nil
 }
 
+func (c *replAdminServiceClient) JoinShard(ctx context.Context, in *JoinShardRequest, opts ...grpc.CallOption) (*JoinShardResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(JoinShardResponse)
+	err := c.cc.Invoke(ctx, ReplAdminService_JoinShard_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *replAdminServiceClient) GetJoinStatus(ctx context.Context, in *GetJoinStatusRequest, opts ...grpc.CallOption) (*GetJoinStatusResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetJoinStatusResponse)
+	err := c.cc.Invoke(ctx, ReplAdminService_GetJoinStatus_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ReplAdminServiceServer is the server API for ReplAdminService service.
 // All implementations must embed UnimplementedReplAdminServiceServer
 // for forward compatibility.
@@ -104,10 +141,14 @@ func (c *replAdminServiceClient) TransferShardLeadership(ctx context.Context, in
 // ReplAdminService exposes diagnostics and coordinates engine rollouts.
 type ReplAdminServiceServer interface {
 	ReadLogs(context.Context, *ReadLogsRequest) (*ReadLogsResponse, error)
+	// Authenticated, read-only comparison against the coordinator's applied state.
+	PreviewManifest(context.Context, *PreviewManifestRequest) (*PreviewManifestResponse, error)
 	ApplyManifest(context.Context, *ApplyManifestRequest) (*ApplyManifestResponse, error)
 	GetManifestStatus(context.Context, *GetManifestStatusRequest) (*GetManifestStatusResponse, error)
 	ReplaceEngine(context.Context, *ReplaceEngineRequest) (*ReplaceEngineResponse, error)
 	TransferShardLeadership(context.Context, *TransferShardLeadershipRequest) (*TransferShardLeadershipResponse, error)
+	JoinShard(context.Context, *JoinShardRequest) (*JoinShardResponse, error)
+	GetJoinStatus(context.Context, *GetJoinStatusRequest) (*GetJoinStatusResponse, error)
 	mustEmbedUnimplementedReplAdminServiceServer()
 }
 
@@ -121,6 +162,9 @@ type UnimplementedReplAdminServiceServer struct{}
 func (UnimplementedReplAdminServiceServer) ReadLogs(context.Context, *ReadLogsRequest) (*ReadLogsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ReadLogs not implemented")
 }
+func (UnimplementedReplAdminServiceServer) PreviewManifest(context.Context, *PreviewManifestRequest) (*PreviewManifestResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method PreviewManifest not implemented")
+}
 func (UnimplementedReplAdminServiceServer) ApplyManifest(context.Context, *ApplyManifestRequest) (*ApplyManifestResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ApplyManifest not implemented")
 }
@@ -132,6 +176,12 @@ func (UnimplementedReplAdminServiceServer) ReplaceEngine(context.Context, *Repla
 }
 func (UnimplementedReplAdminServiceServer) TransferShardLeadership(context.Context, *TransferShardLeadershipRequest) (*TransferShardLeadershipResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method TransferShardLeadership not implemented")
+}
+func (UnimplementedReplAdminServiceServer) JoinShard(context.Context, *JoinShardRequest) (*JoinShardResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method JoinShard not implemented")
+}
+func (UnimplementedReplAdminServiceServer) GetJoinStatus(context.Context, *GetJoinStatusRequest) (*GetJoinStatusResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetJoinStatus not implemented")
 }
 func (UnimplementedReplAdminServiceServer) mustEmbedUnimplementedReplAdminServiceServer() {}
 func (UnimplementedReplAdminServiceServer) testEmbeddedByValue()                          {}
@@ -168,6 +218,24 @@ func _ReplAdminService_ReadLogs_Handler(srv interface{}, ctx context.Context, de
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(ReplAdminServiceServer).ReadLogs(ctx, req.(*ReadLogsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ReplAdminService_PreviewManifest_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PreviewManifestRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ReplAdminServiceServer).PreviewManifest(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ReplAdminService_PreviewManifest_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ReplAdminServiceServer).PreviewManifest(ctx, req.(*PreviewManifestRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -244,6 +312,42 @@ func _ReplAdminService_TransferShardLeadership_Handler(srv interface{}, ctx cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ReplAdminService_JoinShard_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(JoinShardRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ReplAdminServiceServer).JoinShard(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ReplAdminService_JoinShard_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ReplAdminServiceServer).JoinShard(ctx, req.(*JoinShardRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ReplAdminService_GetJoinStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetJoinStatusRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ReplAdminServiceServer).GetJoinStatus(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ReplAdminService_GetJoinStatus_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ReplAdminServiceServer).GetJoinStatus(ctx, req.(*GetJoinStatusRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ReplAdminService_ServiceDesc is the grpc.ServiceDesc for ReplAdminService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -254,6 +358,10 @@ var ReplAdminService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ReadLogs",
 			Handler:    _ReplAdminService_ReadLogs_Handler,
+		},
+		{
+			MethodName: "PreviewManifest",
+			Handler:    _ReplAdminService_PreviewManifest_Handler,
 		},
 		{
 			MethodName: "ApplyManifest",
@@ -270,6 +378,14 @@ var ReplAdminService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "TransferShardLeadership",
 			Handler:    _ReplAdminService_TransferShardLeadership_Handler,
+		},
+		{
+			MethodName: "JoinShard",
+			Handler:    _ReplAdminService_JoinShard_Handler,
+		},
+		{
+			MethodName: "GetJoinStatus",
+			Handler:    _ReplAdminService_GetJoinStatus_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

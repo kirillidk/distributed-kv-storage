@@ -172,8 +172,8 @@ func TestAppendEntriesDoesNotAcknowledgePersistenceFailure(t *testing.T) {
 }
 
 func TestQuorumCommitRequiresDistinctDurableVotesAndCurrentTerm(t *testing.T) {
-	r := testRaft(t, 1)
-	r.peers["n4"] = raftClientStub{} // Four members require three durable copies.
+	// Four voters require three durable copies regardless of the transport.
+	r := testRaftWithVoters(t, []string{"n1", "n2", "n3", "n4"}, 1)
 	r.peers["n2"] = raftClientStub{append: acceptAppend}
 	leadInTerm(t, r, 2)
 	for range 3 {

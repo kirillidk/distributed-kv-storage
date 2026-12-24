@@ -3,6 +3,7 @@ package kvengine
 import (
 	"log"
 	"net/http"
+	"runtime/debug"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
@@ -22,12 +23,35 @@ type metrics struct {
 	requestTime   prometheus.HistogramVec
 }
 
-func newMetrics() *metrics {
+func newMetrics(storage Storage) *metrics {
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		collectors.NewGoCollector(),
 	)
+	// Capture both value totals in one scrape snapshot.
+	values := &valueSizeCollector{
+		logical: prometheus.NewDesc("kvengine_value_logical_bytes", "Original bytes of physically stored values", nil, nil),
+		stored:  prometheus.NewDesc("kvengine_value_stored_bytes", "Encoded bytes of physically stored values", nil, nil),
+	}
+	mode := CompressionNone
+	if memory, ok := storage.(*MemoryStorage); ok {
+		values.storage = memory
+		if memory.compression == CompressionFlate {
+			mode = CompressionFlate
+		}
+	}
+	registry.MustRegister(values)
+	promauto.With(registry).NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "kvengine_memory_limit_bytes",
+		Help: "Effective Go runtime soft memory limit in bytes (MaxInt64 means unlimited)",
+	}, func() float64 { return float64(debug.SetMemoryLimit(-1)) })
+	promauto.With(registry).NewGauge(prometheus.GaugeOpts{
+		Name:        "kvengine_build_info",
+		Help:        "Build version and active value compression mode",
+		ConstLabels: prometheus.Labels{"version": buildVersion(), "compression": string(mode)},
+	}).Set(1)
+
 	m := &metrics{
 		reg: registry,
 		readiness: promauto.With(registry).NewGauge(prometheus.GaugeOpts{
@@ -66,6 +90,52 @@ func newMetrics() *metrics {
 		m.getMisses.WithLabelValues(method)
 	}
 	return m
+}
+
+type valueSizeCollector struct {
+	storage         *MemoryStorage
+	logical, stored *prometheus.Desc
+}
+
+func (c *valueSizeCollector) Describe(out chan<- *prometheus.Desc) {
+	out <- c.logical
+	out <- c.stored
+}
+
+func (c *valueSizeCollector) Collect(out chan<- prometheus.Metric) {
+	var logical, stored uint64
+	if c.storage != nil {
+		logical, stored = c.storage.valueBytes()
+	}
+	out <- prometheus.MustNewConstMetric(c.logical, prometheus.GaugeValue, float64(logical))
+	out <- prometheus.MustNewConstMetric(c.stored, prometheus.GaugeValue, float64(stored))
+}
+
+func buildVersion() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "unknown"
+	}
+	if info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	var revision string
+	var modified bool
+	for _, setting := range info.Settings {
+		switch setting.Key {
+		case "vcs.revision":
+			revision = setting.Value
+		case "vcs.modified":
+			modified = setting.Value == "true"
+		}
+	}
+	if revision == "" {
+		return "unknown"
+	}
+	if modified {
+		return revision + "+dirty"
+	}
+	return revision
 }
 
 func (m *metrics) startMetricsServer(addr string) *http.Server {

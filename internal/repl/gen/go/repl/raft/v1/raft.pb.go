@@ -21,6 +21,57 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type LogEntryKind int32
+
+const (
+	// The default is an opaque engine command, including entries from older peers.
+	LogEntryKind_LOG_ENTRY_KIND_UNSPECIFIED   LogEntryKind = 0
+	LogEntryKind_LOG_ENTRY_KIND_CONFIGURATION LogEntryKind = 1
+	// Establishes a current-term commit boundary when resuming a transition.
+	LogEntryKind_LOG_ENTRY_KIND_NOOP LogEntryKind = 2
+)
+
+// Enum value maps for LogEntryKind.
+var (
+	LogEntryKind_name = map[int32]string{
+		0: "LOG_ENTRY_KIND_UNSPECIFIED",
+		1: "LOG_ENTRY_KIND_CONFIGURATION",
+		2: "LOG_ENTRY_KIND_NOOP",
+	}
+	LogEntryKind_value = map[string]int32{
+		"LOG_ENTRY_KIND_UNSPECIFIED":   0,
+		"LOG_ENTRY_KIND_CONFIGURATION": 1,
+		"LOG_ENTRY_KIND_NOOP":          2,
+	}
+)
+
+func (x LogEntryKind) Enum() *LogEntryKind {
+	p := new(LogEntryKind)
+	*p = x
+	return p
+}
+
+func (x LogEntryKind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (LogEntryKind) Descriptor() protoreflect.EnumDescriptor {
+	return file_repl_raft_v1_raft_proto_enumTypes[0].Descriptor()
+}
+
+func (LogEntryKind) Type() protoreflect.EnumType {
+	return &file_repl_raft_v1_raft_proto_enumTypes[0]
+}
+
+func (x LogEntryKind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use LogEntryKind.Descriptor instead.
+func (LogEntryKind) EnumDescriptor() ([]byte, []int) {
+	return file_repl_raft_v1_raft_proto_rawDescGZIP(), []int{0}
+}
+
 type TimeoutNowRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ClusterId     string                 `protobuf:"bytes,1,opt,name=cluster_id,json=clusterId,proto3" json:"cluster_id,omitempty"`
@@ -278,17 +329,141 @@ func (x *RequestVoteResponse) GetVoteGranted() bool {
 	return false
 }
 
-type LogEntry struct {
+type Configuration struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Version uint32                 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
+	// Empty for a stable configuration. Otherwise both sets require a majority.
+	OldVoters     []string       `protobuf:"bytes,2,rep,name=old_voters,json=oldVoters,proto3" json:"old_voters,omitempty"`
+	Voters        []string       `protobuf:"bytes,3,rep,name=voters,proto3" json:"voters,omitempty"`
+	PeerAddresses []*PeerAddress `protobuf:"bytes,4,rep,name=peer_addresses,json=peerAddresses,proto3" json:"peer_addresses,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Configuration) Reset() {
+	*x = Configuration{}
+	mi := &file_repl_raft_v1_raft_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Configuration) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Configuration) ProtoMessage() {}
+
+func (x *Configuration) ProtoReflect() protoreflect.Message {
+	mi := &file_repl_raft_v1_raft_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Configuration.ProtoReflect.Descriptor instead.
+func (*Configuration) Descriptor() ([]byte, []int) {
+	return file_repl_raft_v1_raft_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *Configuration) GetVersion() uint32 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *Configuration) GetOldVoters() []string {
+	if x != nil {
+		return x.OldVoters
+	}
+	return nil
+}
+
+func (x *Configuration) GetVoters() []string {
+	if x != nil {
+		return x.Voters
+	}
+	return nil
+}
+
+func (x *Configuration) GetPeerAddresses() []*PeerAddress {
+	if x != nil {
+		return x.PeerAddresses
+	}
+	return nil
+}
+
+type PeerAddress struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Term          uint64                 `protobuf:"varint,1,opt,name=term,proto3" json:"term,omitempty"`
-	Payload       []byte                 `protobuf:"bytes,2,opt,name=payload,proto3" json:"payload,omitempty"`
+	NodeId        string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	ReplAddress   string                 `protobuf:"bytes,2,opt,name=repl_address,json=replAddress,proto3" json:"repl_address,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PeerAddress) Reset() {
+	*x = PeerAddress{}
+	mi := &file_repl_raft_v1_raft_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PeerAddress) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PeerAddress) ProtoMessage() {}
+
+func (x *PeerAddress) ProtoReflect() protoreflect.Message {
+	mi := &file_repl_raft_v1_raft_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PeerAddress.ProtoReflect.Descriptor instead.
+func (*PeerAddress) Descriptor() ([]byte, []int) {
+	return file_repl_raft_v1_raft_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *PeerAddress) GetNodeId() string {
+	if x != nil {
+		return x.NodeId
+	}
+	return ""
+}
+
+func (x *PeerAddress) GetReplAddress() string {
+	if x != nil {
+		return x.ReplAddress
+	}
+	return ""
+}
+
+type LogEntry struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Term  uint64                 `protobuf:"varint,1,opt,name=term,proto3" json:"term,omitempty"`
+	// Populated only for engine commands. Legacy receivers reject empty payloads.
+	Payload       []byte         `protobuf:"bytes,2,opt,name=payload,proto3" json:"payload,omitempty"`
+	Kind          LogEntryKind   `protobuf:"varint,3,opt,name=kind,proto3,enum=repl.raft.v1.LogEntryKind" json:"kind,omitempty"`
+	Configuration *Configuration `protobuf:"bytes,4,opt,name=configuration,proto3" json:"configuration,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *LogEntry) Reset() {
 	*x = LogEntry{}
-	mi := &file_repl_raft_v1_raft_proto_msgTypes[4]
+	mi := &file_repl_raft_v1_raft_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -300,7 +475,7 @@ func (x *LogEntry) String() string {
 func (*LogEntry) ProtoMessage() {}
 
 func (x *LogEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_repl_raft_v1_raft_proto_msgTypes[4]
+	mi := &file_repl_raft_v1_raft_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -313,7 +488,7 @@ func (x *LogEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogEntry.ProtoReflect.Descriptor instead.
 func (*LogEntry) Descriptor() ([]byte, []int) {
-	return file_repl_raft_v1_raft_proto_rawDescGZIP(), []int{4}
+	return file_repl_raft_v1_raft_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *LogEntry) GetTerm() uint64 {
@@ -330,6 +505,20 @@ func (x *LogEntry) GetPayload() []byte {
 	return nil
 }
 
+func (x *LogEntry) GetKind() LogEntryKind {
+	if x != nil {
+		return x.Kind
+	}
+	return LogEntryKind_LOG_ENTRY_KIND_UNSPECIFIED
+}
+
+func (x *LogEntry) GetConfiguration() *Configuration {
+	if x != nil {
+		return x.Configuration
+	}
+	return nil
+}
+
 type AppendEntriesRequest struct {
 	state        protoimpl.MessageState `protogen:"open.v1"`
 	Term         uint64                 `protobuf:"varint,1,opt,name=term,proto3" json:"term,omitempty"`
@@ -339,16 +528,19 @@ type AppendEntriesRequest struct {
 	// Entries immediately following prev_log_index; empty for a heartbeat.
 	Entries []*LogEntry `protobuf:"bytes,5,rep,name=entries,proto3" json:"entries,omitempty"`
 	// Committed Raft record index, not an engine byte offset.
-	LeaderCommit  uint64 `protobuf:"varint,6,opt,name=leader_commit,json=leaderCommit,proto3" json:"leader_commit,omitempty"`
-	ClusterId     string `protobuf:"bytes,7,opt,name=cluster_id,json=clusterId,proto3" json:"cluster_id,omitempty"`
-	ShardId       string `protobuf:"bytes,8,opt,name=shard_id,json=shardId,proto3" json:"shard_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	LeaderCommit uint64 `protobuf:"varint,6,opt,name=leader_commit,json=leaderCommit,proto3" json:"leader_commit,omitempty"`
+	ClusterId    string `protobuf:"bytes,7,opt,name=cluster_id,json=clusterId,proto3" json:"cluster_id,omitempty"`
+	ShardId      string `protobuf:"bytes,8,opt,name=shard_id,json=shardId,proto3" json:"shard_id,omitempty"`
+	// Lets a known transport peer elected in a newer configuration catch up a
+	// follower whose local log still predates that peer's admission.
+	LeaderConfiguration *Configuration `protobuf:"bytes,9,opt,name=leader_configuration,json=leaderConfiguration,proto3" json:"leader_configuration,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *AppendEntriesRequest) Reset() {
 	*x = AppendEntriesRequest{}
-	mi := &file_repl_raft_v1_raft_proto_msgTypes[5]
+	mi := &file_repl_raft_v1_raft_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -360,7 +552,7 @@ func (x *AppendEntriesRequest) String() string {
 func (*AppendEntriesRequest) ProtoMessage() {}
 
 func (x *AppendEntriesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_repl_raft_v1_raft_proto_msgTypes[5]
+	mi := &file_repl_raft_v1_raft_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -373,7 +565,7 @@ func (x *AppendEntriesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AppendEntriesRequest.ProtoReflect.Descriptor instead.
 func (*AppendEntriesRequest) Descriptor() ([]byte, []int) {
-	return file_repl_raft_v1_raft_proto_rawDescGZIP(), []int{5}
+	return file_repl_raft_v1_raft_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *AppendEntriesRequest) GetTerm() uint64 {
@@ -432,18 +624,27 @@ func (x *AppendEntriesRequest) GetShardId() string {
 	return ""
 }
 
+func (x *AppendEntriesRequest) GetLeaderConfiguration() *Configuration {
+	if x != nil {
+		return x.LeaderConfiguration
+	}
+	return nil
+}
+
 type AppendEntriesResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Term  uint64                 `protobuf:"varint,1,opt,name=term,proto3" json:"term,omitempty"`
 	// True only after the matching prefix, including entries, is durable.
-	Success       bool `protobuf:"varint,2,opt,name=success,proto3" json:"success,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Success bool `protobuf:"varint,2,opt,name=success,proto3" json:"success,omitempty"`
+	// Zero for peers that cannot process configuration and no-op records.
+	MembershipVersion uint32 `protobuf:"varint,3,opt,name=membership_version,json=membershipVersion,proto3" json:"membership_version,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *AppendEntriesResponse) Reset() {
 	*x = AppendEntriesResponse{}
-	mi := &file_repl_raft_v1_raft_proto_msgTypes[6]
+	mi := &file_repl_raft_v1_raft_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -455,7 +656,7 @@ func (x *AppendEntriesResponse) String() string {
 func (*AppendEntriesResponse) ProtoMessage() {}
 
 func (x *AppendEntriesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_repl_raft_v1_raft_proto_msgTypes[6]
+	mi := &file_repl_raft_v1_raft_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -468,7 +669,7 @@ func (x *AppendEntriesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AppendEntriesResponse.ProtoReflect.Descriptor instead.
 func (*AppendEntriesResponse) Descriptor() ([]byte, []int) {
-	return file_repl_raft_v1_raft_proto_rawDescGZIP(), []int{6}
+	return file_repl_raft_v1_raft_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *AppendEntriesResponse) GetTerm() uint64 {
@@ -483,6 +684,13 @@ func (x *AppendEntriesResponse) GetSuccess() bool {
 		return x.Success
 	}
 	return false
+}
+
+func (x *AppendEntriesResponse) GetMembershipVersion() uint32 {
+	if x != nil {
+		return x.MembershipVersion
+	}
+	return 0
 }
 
 var File_repl_raft_v1_raft_proto protoreflect.FileDescriptor
@@ -509,10 +717,21 @@ const file_repl_raft_v1_raft_proto_rawDesc = "" +
 	"\bshard_id\x18\x06 \x01(\tR\ashardId\"L\n" +
 	"\x13RequestVoteResponse\x12\x12\n" +
 	"\x04term\x18\x01 \x01(\x04R\x04term\x12!\n" +
-	"\fvote_granted\x18\x02 \x01(\bR\vvoteGranted\"8\n" +
+	"\fvote_granted\x18\x02 \x01(\bR\vvoteGranted\"\xa2\x01\n" +
+	"\rConfiguration\x12\x18\n" +
+	"\aversion\x18\x01 \x01(\rR\aversion\x12\x1d\n" +
+	"\n" +
+	"old_voters\x18\x02 \x03(\tR\toldVoters\x12\x16\n" +
+	"\x06voters\x18\x03 \x03(\tR\x06voters\x12@\n" +
+	"\x0epeer_addresses\x18\x04 \x03(\v2\x19.repl.raft.v1.PeerAddressR\rpeerAddresses\"I\n" +
+	"\vPeerAddress\x12\x17\n" +
+	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12!\n" +
+	"\frepl_address\x18\x02 \x01(\tR\vreplAddress\"\xab\x01\n" +
 	"\bLogEntry\x12\x12\n" +
 	"\x04term\x18\x01 \x01(\x04R\x04term\x12\x18\n" +
-	"\apayload\x18\x02 \x01(\fR\apayload\"\xa2\x02\n" +
+	"\apayload\x18\x02 \x01(\fR\apayload\x12.\n" +
+	"\x04kind\x18\x03 \x01(\x0e2\x1a.repl.raft.v1.LogEntryKindR\x04kind\x12A\n" +
+	"\rconfiguration\x18\x04 \x01(\v2\x1b.repl.raft.v1.ConfigurationR\rconfiguration\"\xf2\x02\n" +
 	"\x14AppendEntriesRequest\x12\x12\n" +
 	"\x04term\x18\x01 \x01(\x04R\x04term\x12\x1b\n" +
 	"\tleader_id\x18\x02 \x01(\tR\bleaderId\x12$\n" +
@@ -522,10 +741,16 @@ const file_repl_raft_v1_raft_proto_rawDesc = "" +
 	"\rleader_commit\x18\x06 \x01(\x04R\fleaderCommit\x12\x1d\n" +
 	"\n" +
 	"cluster_id\x18\a \x01(\tR\tclusterId\x12\x19\n" +
-	"\bshard_id\x18\b \x01(\tR\ashardId\"E\n" +
+	"\bshard_id\x18\b \x01(\tR\ashardId\x12N\n" +
+	"\x14leader_configuration\x18\t \x01(\v2\x1b.repl.raft.v1.ConfigurationR\x13leaderConfiguration\"t\n" +
 	"\x15AppendEntriesResponse\x12\x12\n" +
 	"\x04term\x18\x01 \x01(\x04R\x04term\x12\x18\n" +
-	"\asuccess\x18\x02 \x01(\bR\asuccess2\x8c\x02\n" +
+	"\asuccess\x18\x02 \x01(\bR\asuccess\x12-\n" +
+	"\x12membership_version\x18\x03 \x01(\rR\x11membershipVersion*i\n" +
+	"\fLogEntryKind\x12\x1e\n" +
+	"\x1aLOG_ENTRY_KIND_UNSPECIFIED\x10\x00\x12 \n" +
+	"\x1cLOG_ENTRY_KIND_CONFIGURATION\x10\x01\x12\x17\n" +
+	"\x13LOG_ENTRY_KIND_NOOP\x10\x022\x8c\x02\n" +
 	"\vRaftService\x12R\n" +
 	"\vRequestVote\x12 .repl.raft.v1.RequestVoteRequest\x1a!.repl.raft.v1.RequestVoteResponse\x12X\n" +
 	"\rAppendEntries\x12\".repl.raft.v1.AppendEntriesRequest\x1a#.repl.raft.v1.AppendEntriesResponse\x12O\n" +
@@ -544,29 +769,37 @@ func file_repl_raft_v1_raft_proto_rawDescGZIP() []byte {
 	return file_repl_raft_v1_raft_proto_rawDescData
 }
 
-var file_repl_raft_v1_raft_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_repl_raft_v1_raft_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_repl_raft_v1_raft_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
 var file_repl_raft_v1_raft_proto_goTypes = []any{
-	(*TimeoutNowRequest)(nil),     // 0: repl.raft.v1.TimeoutNowRequest
-	(*TimeoutNowResponse)(nil),    // 1: repl.raft.v1.TimeoutNowResponse
-	(*RequestVoteRequest)(nil),    // 2: repl.raft.v1.RequestVoteRequest
-	(*RequestVoteResponse)(nil),   // 3: repl.raft.v1.RequestVoteResponse
-	(*LogEntry)(nil),              // 4: repl.raft.v1.LogEntry
-	(*AppendEntriesRequest)(nil),  // 5: repl.raft.v1.AppendEntriesRequest
-	(*AppendEntriesResponse)(nil), // 6: repl.raft.v1.AppendEntriesResponse
+	(LogEntryKind)(0),             // 0: repl.raft.v1.LogEntryKind
+	(*TimeoutNowRequest)(nil),     // 1: repl.raft.v1.TimeoutNowRequest
+	(*TimeoutNowResponse)(nil),    // 2: repl.raft.v1.TimeoutNowResponse
+	(*RequestVoteRequest)(nil),    // 3: repl.raft.v1.RequestVoteRequest
+	(*RequestVoteResponse)(nil),   // 4: repl.raft.v1.RequestVoteResponse
+	(*Configuration)(nil),         // 5: repl.raft.v1.Configuration
+	(*PeerAddress)(nil),           // 6: repl.raft.v1.PeerAddress
+	(*LogEntry)(nil),              // 7: repl.raft.v1.LogEntry
+	(*AppendEntriesRequest)(nil),  // 8: repl.raft.v1.AppendEntriesRequest
+	(*AppendEntriesResponse)(nil), // 9: repl.raft.v1.AppendEntriesResponse
 }
 var file_repl_raft_v1_raft_proto_depIdxs = []int32{
-	4, // 0: repl.raft.v1.AppendEntriesRequest.entries:type_name -> repl.raft.v1.LogEntry
-	2, // 1: repl.raft.v1.RaftService.RequestVote:input_type -> repl.raft.v1.RequestVoteRequest
-	5, // 2: repl.raft.v1.RaftService.AppendEntries:input_type -> repl.raft.v1.AppendEntriesRequest
-	0, // 3: repl.raft.v1.RaftService.TimeoutNow:input_type -> repl.raft.v1.TimeoutNowRequest
-	3, // 4: repl.raft.v1.RaftService.RequestVote:output_type -> repl.raft.v1.RequestVoteResponse
-	6, // 5: repl.raft.v1.RaftService.AppendEntries:output_type -> repl.raft.v1.AppendEntriesResponse
-	1, // 6: repl.raft.v1.RaftService.TimeoutNow:output_type -> repl.raft.v1.TimeoutNowResponse
-	4, // [4:7] is the sub-list for method output_type
-	1, // [1:4] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	6, // 0: repl.raft.v1.Configuration.peer_addresses:type_name -> repl.raft.v1.PeerAddress
+	0, // 1: repl.raft.v1.LogEntry.kind:type_name -> repl.raft.v1.LogEntryKind
+	5, // 2: repl.raft.v1.LogEntry.configuration:type_name -> repl.raft.v1.Configuration
+	7, // 3: repl.raft.v1.AppendEntriesRequest.entries:type_name -> repl.raft.v1.LogEntry
+	5, // 4: repl.raft.v1.AppendEntriesRequest.leader_configuration:type_name -> repl.raft.v1.Configuration
+	3, // 5: repl.raft.v1.RaftService.RequestVote:input_type -> repl.raft.v1.RequestVoteRequest
+	8, // 6: repl.raft.v1.RaftService.AppendEntries:input_type -> repl.raft.v1.AppendEntriesRequest
+	1, // 7: repl.raft.v1.RaftService.TimeoutNow:input_type -> repl.raft.v1.TimeoutNowRequest
+	4, // 8: repl.raft.v1.RaftService.RequestVote:output_type -> repl.raft.v1.RequestVoteResponse
+	9, // 9: repl.raft.v1.RaftService.AppendEntries:output_type -> repl.raft.v1.AppendEntriesResponse
+	2, // 10: repl.raft.v1.RaftService.TimeoutNow:output_type -> repl.raft.v1.TimeoutNowResponse
+	8, // [8:11] is the sub-list for method output_type
+	5, // [5:8] is the sub-list for method input_type
+	5, // [5:5] is the sub-list for extension type_name
+	5, // [5:5] is the sub-list for extension extendee
+	0, // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_repl_raft_v1_raft_proto_init() }
@@ -579,13 +812,14 @@ func file_repl_raft_v1_raft_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_repl_raft_v1_raft_proto_rawDesc), len(file_repl_raft_v1_raft_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   7,
+			NumEnums:      1,
+			NumMessages:   9,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
 		GoTypes:           file_repl_raft_v1_raft_proto_goTypes,
 		DependencyIndexes: file_repl_raft_v1_raft_proto_depIdxs,
+		EnumInfos:         file_repl_raft_v1_raft_proto_enumTypes,
 		MessageInfos:      file_repl_raft_v1_raft_proto_msgTypes,
 	}.Build()
 	File_repl_raft_v1_raft_proto = out.File

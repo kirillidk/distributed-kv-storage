@@ -16,14 +16,26 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+const defaultShardPrefix = "shard-"
+
 type compactManifest struct {
-	Version        Version                  `yaml:"version"`
-	ClusterID      string                   `yaml:"cluster_id"`
-	EnginesPerNode *integer                 `yaml:"engines_per_node"`
-	Defaults       nodeSettings             `yaml:"defaults"`
-	Profiles       map[string]engineProfile `yaml:"engine_profiles"`
-	Nodes          map[string]compactNode   `yaml:"nodes"`
-	Sets           []shardSet               `yaml:"shard_sets"`
+	ShardCount     *integer               `yaml:"shard_count"`
+	Shards         *shardSettings         `yaml:"shards"`
+	Build          yamlText               `yaml:"build"`
+	Columns        map[string]shardColumn `yaml:"columns"`
+	SingleHost     bool                   `yaml:"single_host"`
+	Version        Version                `yaml:"version"`
+	ClusterID      string                 `yaml:"cluster_id"`
+	EnginesPerNode *integer               `yaml:"engines_per_node"`
+	Defaults       nodeSettings           `yaml:"defaults"`
+	Builds         map[string]engineBuild `yaml:"engine_builds"`
+	Nodes          map[string]compactNode `yaml:"nodes"`
+	Sets           []shardSet             `yaml:"shard_sets"`
+}
+
+type shardSettings struct {
+	Build   yamlText               `yaml:"build"`
+	Columns map[string]shardColumn `yaml:"columns"`
 }
 
 type integer int
@@ -61,6 +73,39 @@ func validateYAMLKeys(node *yaml.Node) error {
 	return nil
 }
 
+// Accept the original v1 keys without changing user-defined names in maps
+// (a column or a build can itself be named "profile").
+func upgradeBuildKeys(node *yaml.Node, namedEntries bool) bool {
+	changed := false
+	switch node.Kind {
+	case yaml.SequenceNode:
+		for _, child := range node.Content {
+			changed = upgradeBuildKeys(child, false) || changed
+		}
+	case yaml.MappingNode:
+		for i := 0; i < len(node.Content); i += 2 {
+			key, val := node.Content[i], node.Content[i+1]
+			if namedEntries {
+				changed = upgradeBuildKeys(val, false) || changed
+				continue
+			}
+			switch key.Value {
+			case "profile":
+				key.Value, changed = "build", true
+			case "engine_profiles":
+				key.Value, changed = "engine_builds", true
+			case "profile_overrides":
+				key.Value, changed = "build_overrides", true
+			case "nodes", "columns", "replica_overrides":
+				changed = upgradeBuildKeys(val, true) || changed
+			case "shards", "shard_sets", "<<":
+				changed = upgradeBuildKeys(val, false) || changed
+			}
+		}
+	}
+	return changed
+}
+
 type stringList []string
 
 func (list *stringList) UnmarshalYAML(node *yaml.Node) error {
@@ -78,7 +123,7 @@ func (list *stringList) UnmarshalYAML(node *yaml.Node) error {
 	return node.Decode((*[]string)(list))
 }
 
-type engineProfile struct {
+type engineBuild struct {
 	Command stringList `yaml:"command"`
 }
 
@@ -94,14 +139,14 @@ type nodeSettings struct {
 }
 
 type compactNode struct {
-	nodeSettings     `yaml:",inline"`
-	ConnectHost      *yamlText           `yaml:"connect_host"`
-	ProfileOverrides map[string]yamlText `yaml:"profile_overrides"`
+	nodeSettings   `yaml:",inline"`
+	ConnectHost    *yamlText           `yaml:"connect_host"`
+	BuildOverrides map[string]yamlText `yaml:"build_overrides"`
 }
 
 type shardSet struct {
 	IDs       shardIDs               `yaml:"ids"`
-	Profile   yamlText               `yaml:"profile"`
+	Build     yamlText               `yaml:"build"`
 	Placement *manualPlacement       `yaml:"placement"`
 	Columns   map[string]shardColumn `yaml:"columns"`
 }
@@ -130,7 +175,7 @@ func (ids *shardIDs) UnmarshalYAML(node *yaml.Node) error {
 				return fmt.Errorf("line %d: unknown ids field %q", key.Line, key.Value)
 			}
 		}
-		ids.generator = new(shardRange)
+		ids.generator = &shardRange{Prefix: defaultShardPrefix}
 		return node.Decode(ids.generator)
 	default:
 		return fmt.Errorf("line %d: expected shard IDs or a range", node.Line)
@@ -145,8 +190,11 @@ func (ids shardIDs) expand() ([]string, error) {
 		return slices.Sorted(slices.Values(ids.list)), nil
 	}
 	r := ids.generator
-	if strings.TrimSpace(string(r.Prefix)) == "" || r.First < 0 || r.Count < 1 {
-		return nil, errors.New("requires a prefix, first >= 0 and count >= 1")
+	if strings.TrimSpace(string(r.Prefix)) == "" {
+		return nil, errors.New("prefix must not be empty")
+	}
+	if r.First < 0 || r.Count < 1 {
+		return nil, errors.New("requires first >= 0 and count >= 1")
 	}
 	if r.Count > 65535 || r.First > math.MaxInt-(r.Count-1) {
 		return nil, errors.New("shard range exceeds supported ports or integer range")
@@ -164,16 +212,17 @@ type manualPlacement struct {
 }
 
 type shardColumn struct {
-	Profile          *yamlText                  `yaml:"profile"`
+	Build            *yamlText                  `yaml:"build"`
+	Overrides        yaml.Node                  `yaml:"overrides"`
 	ReplicaOverrides map[string]replicaOverride `yaml:"replica_overrides"`
 }
 
 type replicaOverride struct {
-	Profile yamlText `yaml:"profile"`
+	Build yamlText `yaml:"build"`
 }
 
 type compactReplica struct {
-	nodeID, columnID, profile string
+	nodeID, columnID, build string
 }
 
 func (c compactManifest) expand() (Manifest, error) {
@@ -181,13 +230,37 @@ func (c compactManifest) expand() (Manifest, error) {
 	if c.Version != 1 {
 		return m, fmt.Errorf("expected manifest version 1, got %d", c.Version)
 	}
-	if strings.TrimSpace(c.ClusterID) == "" || len(c.Profiles) == 0 || len(c.Sets) == 0 {
-		return m, errors.New("cluster_id, engine_profiles and shard_sets are required")
+	if c.Shards != nil {
+		if c.ShardCount == nil {
+			return m, errors.New("shards settings require shard_count")
+		}
+		// Older manifests put both settings at the top level.
+		if c.Build != "" || c.Columns != nil {
+			return m, errors.New("cannot mix shards settings with top-level build or columns")
+		}
+		c.Build, c.Columns = c.Shards.Build, c.Shards.Columns
+	}
+	if c.ShardCount != nil {
+		if *c.ShardCount < 1 || *c.ShardCount > 65535 {
+			return m, errors.New("shard_count must be between 1 and 65535")
+		}
+		if c.Build == "" || len(c.Columns) == 0 {
+			return m, errors.New("shard_count requires shards.build and shards.columns")
+		}
+		c.Sets = []shardSet{{
+			IDs:   shardIDs{generator: &shardRange{Prefix: defaultShardPrefix, Count: *c.ShardCount}},
+			Build: c.Build, Columns: c.Columns,
+		}}
+	} else if c.Build != "" || c.Columns != nil {
+		return m, errors.New("top-level build and columns require shard_count")
+	}
+	if strings.TrimSpace(c.ClusterID) == "" || len(c.Builds) == 0 || len(c.Sets) == 0 {
+		return m, errors.New("cluster_id, engine_builds and a nonempty shard definition are required")
 	}
 	if c.EnginesPerNode != nil && *c.EnginesPerNode < 1 {
 		return m, errors.New("engines_per_node must be positive")
 	}
-	if err := c.validateProfiles(); err != nil {
+	if err := c.validateBuilds(); err != nil {
 		return m, err
 	}
 	placements, assignments, err := c.place()
@@ -201,11 +274,20 @@ func (c compactManifest) expand() (Manifest, error) {
 	}
 	nodes := make(map[string]compactNode, len(assignments))
 	sockets := make(map[networkPort]string)
-	for _, id := range slices.Sorted(maps.Keys(assignments)) {
+	for nodeIndex, id := range slices.Sorted(maps.Keys(assignments)) {
 		node := c.Nodes[id]
 		node.nodeSettings = node.withDefaults(c.Defaults)
-		connectHost := yamlText(id)
-		node.ConnectHost = cmp.Or(node.ConnectHost, &connectHost)
+		if c.SingleHost {
+			node.ConnectHost = node.ListenHost
+			if node.ReplPort != nil {
+				port := *node.ReplPort + integer(nodeIndex)
+				node.ReplPort = &port
+			}
+		}
+		if node.ConnectHost == nil {
+			host := yamlText(id)
+			node.ConnectHost = &host
+		}
 		expanded, err := node.expand(id)
 		if err != nil {
 			return m, err
@@ -216,12 +298,19 @@ func (c compactManifest) expand() (Manifest, error) {
 		nodes[id] = node
 		m.Nodes = append(m.Nodes, expanded)
 	}
+	replicaIndex := 0
 	for index, id := range slices.Sorted(maps.Keys(placements)) {
 		shard := Shard{ID: id}
 		placements := placements[id]
 		slices.SortFunc(placements, func(a, b compactReplica) int { return cmp.Compare(a.nodeID, b.nodeID) })
 		for _, placement := range placements {
-			replica, err := c.expandReplica(id, index, placement, nodes[placement.nodeID], sockets)
+			// On a shared host even replicas of the same shard need distinct ports.
+			portOffset := index
+			if c.SingleHost {
+				portOffset = replicaIndex
+			}
+			replicaIndex++
+			replica, err := c.expandReplica(id, portOffset, placement, nodes[placement.nodeID], sockets)
 			if err != nil {
 				return m, err
 			}
@@ -232,23 +321,29 @@ func (c compactManifest) expand() (Manifest, error) {
 	return m, nil
 }
 
-func (c compactManifest) requireProfile(path string, name yamlText) error {
-	if _, ok := c.Profiles[string(name)]; !ok {
-		return fmt.Errorf("%s references unknown engine profile %q", path, name)
+func (c compactManifest) requireBuild(path string, name yamlText) error {
+	if _, ok := c.Builds[string(name)]; !ok {
+		return fmt.Errorf("%s references unknown engine build %q", path, name)
 	}
 	return nil
 }
 
-func (c compactManifest) validateProfiles() error {
+func (c compactManifest) validateBuilds() error {
 	if err := c.Defaults.validate("defaults"); err != nil {
 		return err
 	}
-	for _, name := range slices.Sorted(maps.Keys(c.Profiles)) {
-		path := "engine_profiles." + name + ".command"
-		if strings.TrimSpace(name) == "" {
-			return errors.New("engine profile name is required")
+	if c.SingleHost {
+		ip, err := netip.ParseAddr(string(value(c.Defaults.ListenHost)))
+		if err != nil || !ip.IsLoopback() {
+			return errors.New("single_host requires a loopback IP in defaults.listen_host")
 		}
-		command := c.Profiles[name].Command
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.Builds)) {
+		path := "engine_builds." + name + ".command"
+		if strings.TrimSpace(name) == "" {
+			return errors.New("engine build name is required")
+		}
+		command := c.Builds[name].Command
 		if len(command) == 0 || strings.TrimSpace(command[0]) == "" {
 			return fmt.Errorf("%s must start with an executable", path)
 		}
@@ -261,15 +356,18 @@ func (c compactManifest) validateProfiles() error {
 	for _, id := range slices.Sorted(maps.Keys(c.Nodes)) {
 		node := c.Nodes[id]
 		path := "nodes." + id
+		if c.SingleHost && (node.ListenHost != nil || node.ConnectHost != nil) {
+			return fmt.Errorf("%s cannot override hosts in single_host mode", path)
+		}
 		if err := node.nodeSettings.validate(path); err != nil {
 			return err
 		}
-		for _, from := range slices.Sorted(maps.Keys(node.ProfileOverrides)) {
-			key := path + ".profile_overrides." + from
-			if err := c.requireProfile(key, yamlText(from)); err != nil {
+		for _, from := range slices.Sorted(maps.Keys(node.BuildOverrides)) {
+			key := path + ".build_overrides." + from
+			if err := c.requireBuild(key, yamlText(from)); err != nil {
 				return err
 			}
-			if err := c.requireProfile(key, node.ProfileOverrides[from]); err != nil {
+			if err := c.requireBuild(key, node.BuildOverrides[from]); err != nil {
 				return err
 			}
 		}
@@ -289,6 +387,11 @@ func (c compactManifest) place() (map[string][]compactReplica, map[string]string
 	}
 	for i, set := range c.Sets {
 		path := fmt.Sprintf("shard_sets[%d]", i)
+		if c.Shards != nil {
+			path = "shards"
+		} else if c.ShardCount != nil {
+			path = "manifest"
+		}
 		ids, err := set.IDs.expand()
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s.ids: %w", path, err)
@@ -312,7 +415,7 @@ func (c compactManifest) place() (map[string][]compactReplica, map[string]string
 		if set.Placement != nil {
 			for _, id := range ids {
 				for _, column := range columns {
-					placements[id] = append(placements[id], c.selectProfile(set, column, column, id))
+					placements[id] = append(placements[id], c.selectBuild(set, column, column, id))
 				}
 			}
 			continue
@@ -330,7 +433,7 @@ func (c compactManifest) place() (map[string][]compactReplica, map[string]string
 				}
 				assigned[node] = source
 				for _, id := range group {
-					placements[id] = append(placements[id], c.selectProfile(set, node, column, id))
+					placements[id] = append(placements[id], c.selectBuild(set, node, column, id))
 				}
 			}
 		}
@@ -351,7 +454,7 @@ func generatedNodeID(first, last, column string) string {
 }
 
 func (c compactManifest) columns(path string, set shardSet, ids []string) ([]string, error) {
-	if err := c.requireProfile(path+".profile", set.Profile); err != nil {
+	if err := c.requireBuild(path+".build", set.Build); err != nil {
 		return nil, err
 	}
 	columns := slices.Sorted(maps.Keys(set.Columns))
@@ -378,17 +481,32 @@ func (c compactManifest) columns(path string, set shardSet, ids []string) ([]str
 			return nil, fmt.Errorf("%s does not reference a voter", key)
 		}
 		column := set.Columns[id]
-		if column.Profile != nil {
-			if err := c.requireProfile(key+".profile", *column.Profile); err != nil {
+		if column.Build != nil {
+			if err := c.requireBuild(key+".build", *column.Build); err != nil {
 				return nil, err
 			}
+		}
+		if column.Overrides.Kind != 0 {
+			if c.ShardCount == nil {
+				return nil, fmt.Errorf("%s.overrides requires shard_count; use replica_overrides with shard IDs", key)
+			}
+			if column.ReplicaOverrides != nil {
+				return nil, fmt.Errorf("%s cannot mix overrides and replica_overrides", key)
+			}
+			overrides, err := c.numberedOverrides(key+".overrides", &column.Overrides, ids)
+			if err != nil {
+				return nil, err
+			}
+			column.ReplicaOverrides = overrides
+			set.Columns[id] = column
+			continue
 		}
 		for _, shard := range slices.Sorted(maps.Keys(column.ReplicaOverrides)) {
 			override := key + ".replica_overrides." + shard
 			if _, found := slices.BinarySearch(ids, shard); !found {
 				return nil, fmt.Errorf("%s does not reference a shard in this set", override)
 			}
-			if err := c.requireProfile(override+".profile", column.ReplicaOverrides[shard].Profile); err != nil {
+			if err := c.requireBuild(override+".build", column.ReplicaOverrides[shard].Build); err != nil {
 				return nil, err
 			}
 		}
@@ -396,11 +514,99 @@ func (c compactManifest) columns(path string, set shardSet, ids []string) ([]str
 	return columns, nil
 }
 
-func (c compactManifest) selectProfile(set shardSet, nodeID, columnID, shardID string) compactReplica {
-	nodeProfile := c.Nodes[nodeID].ProfileOverrides[string(set.Profile)]
+// Convert numbered selectors to the same shard IDs used by explicit overrides.
+// ids is the generator's ordered output, including any leading zeroes.
+func (c compactManifest) numberedOverrides(path string, list *yaml.Node, ids []string) (map[string]replicaOverride, error) {
+	if list.Kind == yaml.AliasNode {
+		list = list.Alias
+	}
+	if list.Kind != yaml.SequenceNode {
+		return nil, fmt.Errorf("%s must be a list of rules", path)
+	}
+	result := make(map[string]replicaOverride)
+	for i, rule := range list.Content {
+		rulePath := fmt.Sprintf("%s[%d]", path, i)
+		if rule.Kind == yaml.AliasNode {
+			rule = rule.Alias
+		}
+		if rule.Kind != yaml.MappingNode {
+			return nil, fmt.Errorf("%s must be a mapping with shards and build", rulePath)
+		}
+		for j := 0; j < len(rule.Content); j += 2 {
+			key := rule.Content[j].Value
+			if key != "shards" && key != "build" {
+				return nil, fmt.Errorf("%s has unknown field %q", rulePath, key)
+			}
+		}
+		var input struct {
+			Shards yamlText `yaml:"shards"`
+			Build  yamlText `yaml:"build"`
+		}
+		if err := rule.Decode(&input); err != nil {
+			return nil, fmt.Errorf("%s: %w", rulePath, err)
+		}
+		if strings.TrimSpace(string(input.Shards)) == "" {
+			return nil, fmt.Errorf("%s.shards requires a nonempty selector", rulePath)
+		}
+		if input.Build == "" {
+			return nil, fmt.Errorf("%s.build is required", rulePath)
+		}
+		if err := c.requireBuild(rulePath+".build", input.Build); err != nil {
+			return nil, err
+		}
+		for _, part := range strings.Split(string(input.Shards), ",") {
+			part = strings.TrimSpace(part)
+			first, last, err := shardSpan(part, len(ids))
+			if err != nil {
+				return nil, fmt.Errorf("%s.shards selector %q: %w", rulePath, part, err)
+			}
+			for number := first; number <= last; number++ {
+				id := ids[number]
+				if _, exists := result[id]; exists {
+					return nil, fmt.Errorf("%s.shards repeats shard number %d in this column", rulePath, number)
+				}
+				result[id] = replicaOverride{Build: input.Build}
+			}
+		}
+	}
+	return result, nil
+}
+
+func shardSpan(part string, count int) (first, last int, err error) {
+	start, end, isRange := strings.Cut(part, "-")
+	first, err = shardNumber(start, count)
+	if err != nil {
+		return 0, 0, err
+	}
+	last = first
+	if isRange {
+		last, err = shardNumber(end, count)
+		if err != nil {
+			return 0, 0, err
+		}
+		if first > last {
+			return 0, 0, errors.New("range start exceeds the end")
+		}
+	}
+	return first, last, nil
+}
+
+func shardNumber(text string, count int) (int, error) {
+	if text == "" || strings.ContainsFunc(text, func(r rune) bool { return r < '0' || r > '9' }) {
+		return 0, errors.New("expected a nonnegative decimal shard number")
+	}
+	n, err := strconv.ParseUint(text, 10, 64)
+	if err != nil || n >= uint64(count) {
+		return 0, fmt.Errorf("shard number %q is outside 0-%d", text, count-1)
+	}
+	return int(n), nil
+}
+
+func (c compactManifest) selectBuild(set shardSet, nodeID, columnID, shardID string) compactReplica {
+	nodeBuild := c.Nodes[nodeID].BuildOverrides[string(set.Build)]
 	column := set.Columns[columnID]
-	profile := cmp.Or(column.ReplicaOverrides[shardID].Profile, value(column.Profile), nodeProfile, set.Profile)
-	return compactReplica{nodeID: nodeID, columnID: columnID, profile: string(profile)}
+	build := cmp.Or(column.ReplicaOverrides[shardID].Build, value(column.Build), nodeBuild, set.Build)
+	return compactReplica{nodeID: nodeID, columnID: columnID, build: string(build)}
 }
 
 func value[T any](field *T) T {
@@ -483,12 +689,12 @@ func validateHost(host string) error {
 	return nil
 }
 
-func (c compactManifest) expandReplica(id string, index int, p compactReplica, n compactNode, sockets map[networkPort]string) (Replica, error) {
+func (c compactManifest) expandReplica(id string, portOffset int, p compactReplica, n compactNode, sockets map[networkPort]string) (Replica, error) {
 	label := fmt.Sprintf("shard %q, column %q on node %q", id, p.columnID, p.nodeID)
 	if n.EnginePort == nil || n.RestartDelay == nil || n.ShutdownTimeout == nil || strings.TrimSpace(string(value(n.DataDir))) == "" {
 		return Replica{}, fmt.Errorf("%s requires engine_port, data_dir, restart_delay and shutdown_timeout", label)
 	}
-	enginePort := int(*n.EnginePort) + index
+	enginePort := int(*n.EnginePort) + portOffset
 	if err := claimPort(sockets, string(*n.ConnectHost), enginePort, label+" engine_port"); err != nil {
 		return Replica{}, err
 	}
@@ -497,12 +703,12 @@ func (c compactManifest) expandReplica(id string, index int, p compactReplica, n
 		return Replica{}, err
 	}
 	metricsAddr := ""
-	command := slices.Clone(c.Profiles[p.profile].Command)
+	command := slices.Clone(c.Builds[p.build].Command)
 	if slices.ContainsFunc(command, func(arg string) bool { return strings.Contains(arg, "{metrics_listen_addr}") }) {
 		if n.MetricsPort == nil {
-			return Replica{}, fmt.Errorf("%s needs metrics_port for engine_profiles.%s.command", label, p.profile)
+			return Replica{}, fmt.Errorf("%s needs metrics_port for engine_builds.%s.command", label, p.build)
 		}
-		metricsPort := int(*n.MetricsPort) + index
+		metricsPort := int(*n.MetricsPort) + portOffset
 		if err := claimPort(sockets, string(*n.ConnectHost), metricsPort, label+" metrics_port"); err != nil {
 			return Replica{}, err
 		}
@@ -510,7 +716,7 @@ func (c compactManifest) expandReplica(id string, index int, p compactReplica, n
 	}
 	vars := replicaVariables(p.nodeID, id, string(*n.ListenHost), enginePort, metricsAddr)
 	for i, arg := range command {
-		command[i], err = substitute(fmt.Sprintf("engine_profiles.%s.command[%d]", p.profile, i), arg, vars)
+		command[i], err = substitute(fmt.Sprintf("engine_builds.%s.command[%d]", p.build, i), arg, vars)
 		if err != nil {
 			return Replica{}, err
 		}

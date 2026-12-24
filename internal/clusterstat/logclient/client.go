@@ -2,8 +2,10 @@ package logclient
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	replv1 "github.com/kirillidk/distributed-kv-storage/api/gen/go/repl/v1"
@@ -13,23 +15,39 @@ import (
 )
 
 type Client struct {
+	mu       sync.RWMutex
 	replAddr map[string]string
+	conns    map[string]*grpc.ClientConn
+	closed   bool
 	timeout  time.Duration
 }
 
 const PageBytes = 256 * 1024
 
 func New(components []config.Component, timeout time.Duration) *Client {
-	m := make(map[string]string)
-	for _, c := range components {
-		if c.Type == config.TypeRepl && c.NodeID != "" {
-			m[c.NodeID] = c.Address
-		}
-	}
 	if timeout <= 0 {
 		timeout = 2 * time.Second
 	}
-	return &Client{replAddr: m, timeout: timeout}
+	c := &Client{replAddr: make(map[string]string), conns: make(map[string]*grpc.ClientConn), timeout: timeout}
+	c.AddComponents(components)
+	return c
+}
+
+func (c *Client) AddComponents(components []config.Component) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, component := range components {
+		if component.Type == config.TypeRepl && component.NodeID != "" {
+			c.replAddr[component.NodeID] = component.Address
+		}
+	}
+}
+
+func (c *Client) address(nodeID string) (string, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	addr, ok := c.replAddr[nodeID]
+	return addr, ok
 }
 
 func (c *Client) ManifestStatus(ctx context.Context, clusterID, nodeID, shardID string) (*replv1.GetManifestStatusResponse, error) {
@@ -37,7 +55,6 @@ func (c *Client) ManifestStatus(ctx context.Context, clusterID, nodeID, shardID 
 	if err != nil {
 		return nil, err
 	}
-	defer conn.Close()
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	return replv1.NewReplAdminServiceClient(conn).GetManifestStatus(ctx, &replv1.GetManifestStatusRequest{
@@ -46,15 +63,36 @@ func (c *Client) ManifestStatus(ctx context.Context, clusterID, nodeID, shardID 
 }
 
 func (c *Client) connect(nodeID string) (*grpc.ClientConn, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil, errors.New("clusterstat repl client is closed")
+	}
 	addr, ok := c.replAddr[nodeID]
 	if !ok {
 		return nil, fmt.Errorf("no repl address for node %q", nodeID)
+	}
+	if conn := c.conns[addr]; conn != nil {
+		return conn, nil
 	}
 	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		return nil, fmt.Errorf("dial repl %s: %w", addr, err)
 	}
+	c.conns[addr] = conn
 	return conn, nil
+}
+
+func (c *Client) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closed = true
+	var err error
+	for _, conn := range c.conns {
+		err = errors.Join(err, conn.Close())
+	}
+	clear(c.conns)
+	return err
 }
 
 func toLogComponent(typ config.ComponentType) (replv1.LogComponent, error) {
@@ -78,7 +116,7 @@ type Result struct {
 }
 
 func (c *Client) ReadPage(ctx context.Context, nodeID string, typ config.ComponentType, shardID string, offset uint64, maxTotal int) (*Result, error) {
-	addr, ok := c.replAddr[nodeID]
+	addr, ok := c.address(nodeID)
 	if !ok {
 		return nil, fmt.Errorf("no repl address for node %q", nodeID)
 	}
@@ -94,7 +132,6 @@ func (c *Client) ReadPage(ctx context.Context, nodeID string, typ config.Compone
 	if err != nil {
 		return nil, err
 	}
-	defer conn.Close()
 
 	cli := replv1.NewReplAdminServiceClient(conn)
 	raw := []byte{}

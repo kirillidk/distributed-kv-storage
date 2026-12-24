@@ -14,6 +14,7 @@ import (
 	raftv1 "github.com/kirillidk/distributed-kv-storage/internal/repl/gen/go/repl/raft/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 type raftRole string
@@ -39,54 +40,74 @@ var defaultRaftTiming = raftTiming{
 }
 
 type raftStatus struct {
-	Role         raftRole
-	Term         uint64
-	VotedFor     string
-	LeaderID     string
-	CommitOffset uint64
-	HasQuorum    bool
+	CommittedConfig *raftv1.Configuration
+	Role            raftRole
+	Term            uint64
+	VotedFor        string
+	LeaderID        string
+	CommitOffset    uint64
+	HasQuorum       bool
 }
 
 // raftNode implements elections, log replication and quorum commit. All state transitions
 // and WAL appends are serialized by mu; network calls never hold that lock.
-// Membership is static and includes every node of this shard, even offline ones.
+// The transport can include replicas that have no vote in the local configuration.
 type raftNode struct {
 	raftv1.UnimplementedRaftServiceServer
-	mu             sync.Mutex
-	id             string
-	clusterID      string
-	shardID        string
-	peers          map[string]raftv1.RaftServiceClient
-	wal            *WAL
-	statePath      string
-	hard           raftHardState
-	role           raftRole
-	leaderID       string
-	votes          map[string]bool
-	timing         raftTiming
-	electionDue    time.Time
-	heartbeatDue   time.Time
-	heartbeatBusy  map[string]bool
-	nextIndex      map[string]uint64
-	matchIndex     map[string]uint64
-	recentAcks     map[string]raftAck
-	maintenance    bool
-	transferring   bool
-	campaignTerm   uint64
-	commitOffset   uint64
-	changed        chan struct{}
-	commitReady    chan struct{}
-	wake           chan struct{}
-	workers        sync.WaitGroup
-	started        bool
-	stopped        bool
-	fatalErr       error
-	logger         *slog.Logger
-	onLeaderChange func(bool)
+	mu                   sync.Mutex
+	id                   string
+	clusterID            string
+	shardID              string
+	peers                map[string]raftv1.RaftServiceClient
+	peerClosers          map[string]func() error
+	peerAddresses        map[string]string
+	join                 *joinOperation
+	wal                  *WAL
+	statePath            string
+	hard                 raftHardState
+	initialConfig        *raftv1.Configuration
+	configuration        *raftv1.Configuration
+	configIndex          uint64
+	committedConfig      *raftv1.Configuration
+	committedConfigIndex uint64
+	role                 raftRole
+	leaderID             string
+	votes                map[string]bool
+	timing               raftTiming
+	electionDue          time.Time
+	heartbeatDue         time.Time
+	heartbeatBusy        map[string]bool
+	nextIndex            map[string]uint64
+	matchIndex           map[string]uint64
+	recentAcks           map[string]raftAck
+	maintenance          bool
+	transferring         bool
+	campaignTerm         uint64
+	commitOffset         uint64
+	changed              chan struct{}
+	commitReady          chan struct{}
+	wake                 chan struct{}
+	workers              sync.WaitGroup
+	started              bool
+	stopped              bool
+	fatalErr             error
+	logger               *slog.Logger
+	onLeaderChange       func(bool)
 }
 
 func newRaftNode(id string, peers map[string]raftv1.RaftServiceClient, wal *WAL, statePath string, timing raftTiming, logger *slog.Logger) (*raftNode, error) {
-	if id == "" || wal == nil || statePath == "" {
+	voters := []string{id}
+	for peerID := range peers {
+		voters = append(voters, peerID)
+	}
+	return newRaftNodeWithVoters(id, peers, voters, wal, statePath, timing, logger)
+}
+
+// initialVoters comes from the deployed shard on first open. A joining node
+// must explicitly pass that same roster, without its own learner ID.
+func newRaftNodeWithVoters(id string, peers map[string]raftv1.RaftServiceClient, initialVoters []string, wal *WAL, statePath string, timing raftTiming, logger *slog.Logger) (*raftNode, error) {
+
+	if !validVoterID(id) || wal == nil || statePath == "" {
 		return nil, errors.New("Raft requires a node ID, WAL and state path")
 	}
 	if timing.electionMin <= 0 || timing.electionMax <= timing.electionMin ||
@@ -96,7 +117,7 @@ func newRaftNode(id string, peers map[string]raftv1.RaftServiceClient, wal *WAL,
 	}
 	peerCopy := make(map[string]raftv1.RaftServiceClient, len(peers))
 	for peerID, client := range peers {
-		if peerID == "" || peerID == id || client == nil {
+		if !validVoterID(peerID) || peerID == id || client == nil {
 			return nil, errors.New("invalid Raft peer")
 		}
 		peerCopy[peerID] = client
@@ -116,8 +137,12 @@ func newRaftNode(id string, peers map[string]raftv1.RaftServiceClient, wal *WAL,
 	if err != nil {
 		return nil, fmt.Errorf("committed Raft prefix is missing from WAL: %w", err)
 	}
-	if hard.VotedFor != "" && hard.VotedFor != id && peerCopy[hard.VotedFor] == nil {
-		return nil, errors.New("persisted Raft vote is outside the cluster")
+	if hard.VotedFor != "" && !validVoterID(hard.VotedFor) {
+		return nil, errors.New("invalid persisted Raft vote")
+	}
+	initial, err := loadInitialConfiguration(wal, initialVoters)
+	if err != nil {
+		return nil, err
 	}
 	// Also sync a state left by a process that died between rename and the
 	// directory fsync, before an unchanged vote can be acknowledged again.
@@ -125,10 +150,14 @@ func newRaftNode(id string, peers map[string]raftv1.RaftServiceClient, wal *WAL,
 		return nil, fmt.Errorf("sync initial Raft state: %w", err)
 	}
 	r := &raftNode{
-		id: id, peers: peerCopy, wal: wal, statePath: statePath, hard: hard,
+		id: id, peers: peerCopy, wal: wal, statePath: statePath, hard: hard, initialConfig: initial,
+		peerClosers: make(map[string]func() error), peerAddresses: make(map[string]string),
 		role: follower, timing: timing, wake: make(chan struct{}, 1),
 		heartbeatBusy: make(map[string]bool), logger: logger,
 		commitOffset: commitOffset, changed: make(chan struct{}), commitReady: make(chan struct{}, 1),
+	}
+	if err := r.restoreMembership(); err != nil {
+		return nil, err
 	}
 	r.resetElectionLocked()
 	return r, nil
@@ -137,7 +166,7 @@ func newRaftNode(id string, peers map[string]raftv1.RaftServiceClient, wal *WAL,
 func (r *raftNode) status() raftStatus {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return raftStatus{Role: r.role, Term: r.hard.Term, VotedFor: r.hard.VotedFor, LeaderID: r.leaderID,
+	return raftStatus{CommittedConfig: r.committedConfig, Role: r.role, Term: r.hard.Term, VotedFor: r.hard.VotedFor, LeaderID: r.leaderID,
 		CommitOffset: r.commitOffset, HasQuorum: r.role == leader && !r.stopped && !r.transferring && r.quorumLocked(time.Now())}
 }
 
@@ -204,7 +233,7 @@ func (r *raftNode) RequestVote(ctx context.Context, in *raftv1.RequestVoteReques
 	if err := r.availableLocked(ctx); err != nil {
 		return nil, err
 	}
-	if in == nil || in.Term == 0 || r.peers[in.CandidateId] == nil ||
+	if in == nil || in.Term == 0 || in.CandidateId == r.id || !containsVoter(r.configuration, in.CandidateId) ||
 		in.LastLogTerm > in.Term || (in.LastLogIndex == 0 && in.LastLogTerm != 0) {
 		return nil, status.Error(codes.InvalidArgument, "invalid vote request or unknown candidate")
 	}
@@ -212,7 +241,7 @@ func (r *raftNode) RequestVote(ctx context.Context, in *raftv1.RequestVoteReques
 		return nil, err
 	}
 	response := &raftv1.RequestVoteResponse{Term: r.hard.Term}
-	if in.Term < r.hard.Term || (r.hard.VotedFor != "" && r.hard.VotedFor != in.CandidateId) {
+	if !containsVoter(r.configuration, r.id) || in.Term < r.hard.Term || (r.hard.VotedFor != "" && r.hard.VotedFor != in.CandidateId) {
 		return response, nil
 	}
 	index, term := r.wal.LastEntry()
@@ -238,20 +267,34 @@ func (r *raftNode) AppendEntries(ctx context.Context, in *raftv1.AppendEntriesRe
 	if err := r.validateAppendLocked(in); err != nil {
 		return nil, err
 	}
-	if err := r.higherTermLocked(in.Term); err != nil {
-		return nil, err
-	}
-	response := &raftv1.AppendEntriesResponse{Term: r.hard.Term}
+	response := &raftv1.AppendEntriesResponse{Term: r.hard.Term, MembershipVersion: membershipVersion}
 	if in.Term < r.hard.Term {
 		return response, nil
 	}
+	matches := r.wal.Matches(in.PrevLogIndex, in.PrevLogTerm)
+	replace := len(in.Entries)
+	if matches {
+		var err error
+		replace, err = r.planAppendLocked(in)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := r.higherTermLocked(in.Term); err != nil {
+		return nil, err
+	}
+	response.Term = r.hard.Term
 	r.roleLocked(follower, in.LeaderId)
 	r.resetElectionLocked()
-	if !r.wal.Matches(in.PrevLogIndex, in.PrevLogTerm) {
+	if !matches {
 		return response, nil
 	}
-	if err := r.receiveEntriesLocked(in); err != nil {
+	previous := r.configuration
+	if err := r.receiveEntriesLocked(in, replace); err != nil {
 		return nil, err
+	}
+	if configuration := r.configuration; !proto.Equal(previous, configuration) {
+		r.workers.Go(func() { r.applyConfigurationTransport(configuration) })
 	}
 	response.Success = true
 	return response, nil
@@ -304,7 +347,8 @@ func (r *raftNode) run(ctx context.Context) error {
 			r.mu.Unlock()
 			return nil
 		}
-		if r.role != leader && !r.maintenance {
+		canCampaign := !r.maintenance && containsVoter(r.configuration, r.id)
+		if r.role != leader && canCampaign {
 			campaign := r.campaignTerm != 0 && r.campaignTerm == r.hard.Term
 			r.campaignTerm = 0
 			if campaign || !time.Now().Before(r.electionDue) {
@@ -313,11 +357,15 @@ func (r *raftNode) run(ctx context.Context) error {
 		}
 		due := r.electionDue
 		if r.role == leader {
+			if err := r.progressMembershipLocked(); err != nil {
+				r.mu.Unlock()
+				return err
+			}
 			if !time.Now().Before(r.heartbeatDue) {
 				r.heartbeatsLocked(ctx)
 			}
 			due = r.heartbeatDue
-		} else if r.maintenance {
+		} else if !canCampaign {
 			due = time.Now().Add(r.timing.electionMax)
 		}
 		timer.Reset(max(0, time.Until(due)))
@@ -326,6 +374,9 @@ func (r *raftNode) run(ctx context.Context) error {
 }
 
 func (r *raftNode) startElectionLocked(ctx context.Context) {
+	if !containsVoter(r.configuration, r.id) {
+		return
+	}
 	if r.hard.Term == math.MaxUint64 {
 		r.failLocked(errors.New("Raft term exhausted"))
 		return
@@ -346,6 +397,9 @@ func (r *raftNode) startElectionLocked(ctx context.Context) {
 		CandidateId: r.id, LastLogIndex: index, LastLogTerm: term,
 	}
 	for id, peer := range r.peers {
+		if !containsVoter(r.configuration, id) {
+			continue
+		}
 		r.workers.Add(1)
 		go func() {
 			defer r.workers.Done()
@@ -357,7 +411,7 @@ func (r *raftNode) startElectionLocked(ctx context.Context) {
 			}
 			r.mu.Lock()
 			defer r.mu.Unlock()
-			if r.stopped {
+			if r.stopped || !containsVoter(r.configuration, id) {
 				return
 			}
 			// A higher term matters even in a delayed reply to an old election.
@@ -379,7 +433,7 @@ func (r *raftNode) startElectionLocked(ctx context.Context) {
 }
 
 func (r *raftNode) hasMajorityLocked() bool {
-	return len(r.votes) >= (len(r.peers)+1)/2+1
+	return hasQuorum(r.configuration, func(id string) bool { return r.votes[id] })
 }
 
 func (r *raftNode) becomeLeaderLocked() {

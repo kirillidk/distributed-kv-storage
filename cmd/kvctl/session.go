@@ -75,143 +75,146 @@ func runSession(reader lineReader, executor *commandExecutor, stderr io.Writer) 
 	}
 }
 
+type kvCommand struct {
+	name, key, value string
+	ttl              uint64
+	delta            int64
+}
+
+func parseKV(args []string) (kvCommand, error) {
+	var command kvCommand
+	if len(args) == 0 {
+		return command, errors.New("command is required")
+	}
+	command.name = args[0]
+	var syntax string
+	var count int
+	switch command.name {
+	case "set", "add", "replace":
+		syntax, count = " <key> <value> <ttl>", 4
+	case "get", "delete", "get-expire-time":
+		syntax, count = " <key>", 2
+	case "incr", "decr":
+		syntax, count = " <key> <delta>", 3
+	case "help", "exit", "quit":
+		count = 1
+	default:
+		return command, fmt.Errorf("unknown command %q", command.name)
+	}
+	if len(args) != count {
+		return command, fmt.Errorf("usage: %s%s", command.name, syntax)
+	}
+	if count > 1 {
+		command.key = args[1]
+	}
+	switch count {
+	case 4:
+		ttl, err := strconv.ParseUint(args[3], 10, 64)
+		if err != nil {
+			return command, fmt.Errorf("invalid ttl %q", args[3])
+		}
+		command.ttl, command.value = ttl, args[2]
+	case 3:
+		delta, err := strconv.ParseInt(args[2], 10, 64)
+		if err != nil {
+			return command, fmt.Errorf("invalid delta %q", args[2])
+		}
+		command.delta = delta
+	}
+	return command, nil
+}
+
 func (e *commandExecutor) execute(line string) (bool, error) {
 	fields := strings.Fields(line)
 	if len(fields) == 0 {
 		return false, nil
 	}
-
-	switch fields[0] {
-	case "set", "add", "replace":
-		if len(fields) < 4 {
-			return false, fmt.Errorf("usage: %s <key> <value> <ttl>", fields[0])
-		}
-		ttlText := fields[len(fields)-1]
-		ttl, err := strconv.ParseUint(ttlText, 10, 64)
-		if err != nil {
-			return false, fmt.Errorf("invalid ttl %q", ttlText)
-		}
-
+	if len(fields) >= 4 && (fields[0] == "set" || fields[0] == "add" || fields[0] == "replace") {
 		value, err := parseValue(strings.Join(fields[2:len(fields)-1], " "))
 		if err != nil {
 			return false, err
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), e.timeout)
-		defer cancel()
-		switch fields[0] {
-		case "set":
-			_, err = e.client.Set(ctx, &kvv1.SetRequest{
-				Key:   []byte(fields[1]),
-				Value: []byte(value),
-				Ttl:   ttl,
-			})
-			if err != nil {
-				return false, err
-			}
-			fmt.Fprintln(e.stdout, "OK")
-
-		case "add":
-			response, err := e.client.Add(ctx, &kvv1.AddRequest{
-				Key:   []byte(fields[1]),
-				Value: []byte(value),
-				Ttl:   ttl,
-			})
-			if err != nil {
-				return false, err
-			}
-			fmt.Fprintf(e.stdout, "success: %t\n", response.GetSuccess())
-
-		case "replace":
-			response, err := e.client.Replace(ctx, &kvv1.ReplaceRequest{
-				Key:   []byte(fields[1]),
-				Value: []byte(value),
-				Ttl:   ttl,
-			})
-			if err != nil {
-				return false, err
-			}
-			fmt.Fprintf(e.stdout, "success: %t\n", response.GetSuccess())
-		}
-
-	case "get":
-		if len(fields) != 2 {
-			return false, errors.New("usage: get <key>")
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), e.timeout)
-		defer cancel()
-		response, err := e.client.Get(ctx, &kvv1.GetRequest{Key: []byte(fields[1])})
-		if err != nil {
-			return false, err
-		}
-		fmt.Fprintf(e.stdout, "value: %q\nexpires_at: %d\n", string(response.GetValue()), response.GetExpiresAt())
-
-	case "delete":
-		if len(fields) != 2 {
-			return false, errors.New("usage: delete <key>")
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), e.timeout)
-		defer cancel()
-		response, err := e.client.Delete(ctx, &kvv1.DeleteRequest{Key: []byte(fields[1])})
-		if err != nil {
-			return false, err
-		}
-		fmt.Fprintf(e.stdout, "success: %t\n", response.GetSuccess())
-
-	case "get-expire-time":
-		if len(fields) != 2 {
-			return false, errors.New("usage: get-expire-time <key>")
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), e.timeout)
-		defer cancel()
-		response, err := e.client.GetExpireTime(ctx, &kvv1.GetExpireTimeRequest{Key: []byte(fields[1])})
-		if err != nil {
-			return false, err
-		}
-		fmt.Fprintf(e.stdout, "expires_at: %d\n", response.GetExpiresAt())
-
-	case "incr", "decr":
-		if len(fields) != 3 {
-			return false, fmt.Errorf("usage: %s <key> <delta>", fields[0])
-		}
-		delta, err := strconv.ParseInt(fields[2], 10, 64)
-		if err != nil {
-			return false, fmt.Errorf("invalid delta %q", fields[2])
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), e.timeout)
-		defer cancel()
-		switch fields[0] {
-		case "incr":
-			response, err := e.client.Incr(ctx, &kvv1.IncrRequest{Key: []byte(fields[1]), Delta: delta})
-			if err != nil {
-				return false, err
-			}
-			fmt.Fprintf(e.stdout, "value: %d\n", response.GetValue())
-
-		case "decr":
-			response, err := e.client.Decr(ctx, &kvv1.DecrRequest{Key: []byte(fields[1]), Delta: delta})
-			if err != nil {
-				return false, err
-			}
-			fmt.Fprintf(e.stdout, "value: %d\n", response.GetValue())
-		}
-
-	case "help":
-		if len(fields) != 1 {
-			return false, errors.New("usage: help")
-		}
-		fmt.Fprint(e.stdout, helpText)
-
-	case "exit", "quit":
-		if len(fields) != 1 {
-			return false, fmt.Errorf("usage: %s", fields[0])
-		}
-		return true, nil
-
-	default:
-		return false, fmt.Errorf("unknown command %q", fields[0])
+		fields = []string{fields[0], fields[1], value, fields[len(fields)-1]}
 	}
+	return e.executeArgs(fields)
+}
 
-	return false, nil
+func (e *commandExecutor) executeArgs(args []string) (bool, error) {
+	command, err := parseKV(args)
+	if err != nil {
+		return false, err
+	}
+	return e.call(context.Background(), command)
+}
+
+func (e *commandExecutor) call(parent context.Context, command kvCommand) (bool, error) {
+	ctx, cancel := context.WithTimeout(parent, e.timeout)
+	defer cancel()
+	key, value := []byte(command.key), []byte(command.value)
+	switch command.name {
+	case "set":
+		_, err := e.client.Set(ctx, &kvv1.SetRequest{Key: key, Value: value, Ttl: command.ttl})
+		if err != nil {
+			return false, err
+		}
+		_, err = fmt.Fprintln(e.stdout, "OK")
+		return false, err
+	case "add":
+		res, err := e.client.Add(ctx, &kvv1.AddRequest{Key: key, Value: value, Ttl: command.ttl})
+		if err != nil {
+			return false, err
+		}
+		_, err = fmt.Fprintf(e.stdout, "success: %t\n", res.GetSuccess())
+		return false, err
+	case "replace":
+		res, err := e.client.Replace(ctx, &kvv1.ReplaceRequest{Key: key, Value: value, Ttl: command.ttl})
+		if err != nil {
+			return false, err
+		}
+		_, err = fmt.Fprintf(e.stdout, "success: %t\n", res.GetSuccess())
+		return false, err
+	case "get":
+		res, err := e.client.Get(ctx, &kvv1.GetRequest{Key: key})
+		if err != nil {
+			return false, err
+		}
+		_, err = fmt.Fprintf(e.stdout, "value: %q\nexpires_at: %d\n", string(res.GetValue()), res.GetExpiresAt())
+		return false, err
+	case "delete":
+		res, err := e.client.Delete(ctx, &kvv1.DeleteRequest{Key: key})
+		if err != nil {
+			return false, err
+		}
+		_, err = fmt.Fprintf(e.stdout, "success: %t\n", res.GetSuccess())
+		return false, err
+	case "get-expire-time":
+		res, err := e.client.GetExpireTime(ctx, &kvv1.GetExpireTimeRequest{Key: key})
+		if err != nil {
+			return false, err
+		}
+		_, err = fmt.Fprintf(e.stdout, "expires_at: %d\n", res.GetExpiresAt())
+		return false, err
+	case "incr":
+		res, err := e.client.Incr(ctx, &kvv1.IncrRequest{Key: key, Delta: command.delta})
+		if err != nil {
+			return false, err
+		}
+		_, err = fmt.Fprintf(e.stdout, "value: %d\n", res.GetValue())
+		return false, err
+	case "decr":
+		res, err := e.client.Decr(ctx, &kvv1.DecrRequest{Key: key, Delta: command.delta})
+		if err != nil {
+			return false, err
+		}
+		_, err = fmt.Fprintf(e.stdout, "value: %d\n", res.GetValue())
+		return false, err
+	case "help":
+		_, err := fmt.Fprint(e.stdout, helpText)
+		return false, err
+	case "exit", "quit":
+		return true, nil
+	}
+	return false, fmt.Errorf("unknown command %q", command.name)
 }
 
 func parseValue(value string) (string, error) {

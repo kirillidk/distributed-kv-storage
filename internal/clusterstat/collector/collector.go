@@ -24,13 +24,14 @@ const (
 const maxLogEntries = 200
 
 type ComponentState struct {
-	ShardID   string
-	NodeID    string
-	Type      config.ComponentType
-	Address   string
-	Status    Status
-	CheckedAt time.Time
-	Error     string
+	ShardID        string
+	NodeID         string
+	Type           config.ComponentType
+	Address        string
+	MetricsAddress string
+	Status         Status
+	CheckedAt      time.Time
+	Error          string
 }
 
 type LogEntry struct {
@@ -63,23 +64,34 @@ func keyFor(comp config.Component) componentKey {
 
 func New(components []config.Component, pollInterval, checkTimeout time.Duration) *Collector {
 	c := &Collector{
-		components:   components,
 		pollInterval: pollInterval,
 		checkTimeout: checkTimeout,
 		states:       make(map[componentKey]*ComponentState, len(components)),
 		logs:         make(map[componentKey][]LogEntry, len(components)),
 	}
+	c.AddComponents(components)
+	return c
+}
+
+func (c *Collector) AddComponents(components []config.Component) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	for _, comp := range components {
-		c.states[keyFor(comp)] = &ComponentState{
-			NodeID:  comp.NodeID,
-			ShardID: comp.ShardID,
-			Type:    comp.Type,
-			Address: comp.Address,
-			Status:  StatusUnknown,
+		key := keyFor(comp)
+		if _, exists := c.states[key]; exists {
+			continue
+		}
+		c.components = append(c.components, comp)
+		c.states[key] = &ComponentState{
+			NodeID:         comp.NodeID,
+			ShardID:        comp.ShardID,
+			Type:           comp.Type,
+			Address:        comp.Address,
+			MetricsAddress: comp.MetricsAddress,
+			Status:         StatusUnknown,
 		}
 		c.logs[keyFor(comp)] = nil
 	}
-	return c
 }
 
 func (c *Collector) Snapshot() []ComponentState {
@@ -132,7 +144,13 @@ func (c *Collector) Logs(nodeID string, typ config.ComponentType, shardID string
 }
 
 func (c *Collector) Run(ctx context.Context) {
-	c.pollOnce(ctx)
+	connections := make(map[string]*grpc.ClientConn)
+	defer func() {
+		for _, conn := range connections {
+			_ = conn.Close()
+		}
+	}()
+	c.pollOnce(ctx, connections)
 
 	ticker := time.NewTicker(c.pollInterval)
 	defer ticker.Stop()
@@ -142,39 +160,46 @@ func (c *Collector) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			c.pollOnce(ctx)
+			c.pollOnce(ctx, connections)
 		}
 	}
 }
 
-func (c *Collector) pollOnce(ctx context.Context) {
-	var wg sync.WaitGroup
-	for _, comp := range c.components {
-		wg.Add(1)
-		go func(comp config.Component) {
-			defer wg.Done()
-			c.checkOne(ctx, comp)
-		}(comp)
+func (c *Collector) pollOnce(ctx context.Context, connections map[string]*grpc.ClientConn) {
+	c.mu.RLock()
+	components := slices.Clone(c.components)
+	c.mu.RUnlock()
+	// Limit concurrent dials while large colocated deployments are starting.
+	for batch := range slices.Chunk(components, 32) {
+		if ctx.Err() != nil {
+			return
+		}
+		var wg sync.WaitGroup
+		for _, comp := range batch {
+			conn := connections[comp.Address]
+			var err error
+			if conn == nil {
+				conn, err = grpc.NewClient(comp.Address, grpc.WithTransportCredentials(insecure.NewCredentials()))
+				if err == nil {
+					connections[comp.Address] = conn
+				}
+			}
+			wg.Go(func() { c.checkOne(ctx, comp, conn, err) })
+		}
+		wg.Wait()
 	}
-	wg.Wait()
 }
 
-func (c *Collector) checkOne(parentCtx context.Context, comp config.Component) {
+func (c *Collector) checkOne(parentCtx context.Context, comp config.Component, conn *grpc.ClientConn, err error) {
 	ctx, cancel := context.WithTimeout(parentCtx, c.checkTimeout)
 	defer cancel()
 
 	newStatus := StatusDOWN
 	errMsg := ""
 
-	conn, err := grpc.NewClient(
-		comp.Address,
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-	)
 	if err != nil {
 		errMsg = err.Error()
 	} else {
-		defer conn.Close()
-
 		client := grpc_health_v1.NewHealthClient(conn)
 		resp, err := client.Check(ctx, &grpc_health_v1.HealthCheckRequest{
 			Service: "",

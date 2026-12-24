@@ -21,50 +21,166 @@ const maxRaftMessageSize = replication.MaxPayloadSize + 64*1024
 const maxAppendEntries = 128
 
 func (r *raftNode) validateAppendLocked(in *raftv1.AppendEntriesRequest) error {
-	if in == nil || in.Term == 0 || r.peers[in.LeaderId] == nil ||
+	if in == nil || in.Term == 0 || in.LeaderId == r.id ||
 		in.PrevLogTerm > in.Term || (in.PrevLogIndex == 0 && in.PrevLogTerm != 0) ||
 		uint64(len(in.Entries)) > math.MaxUint64-in.PrevLogIndex {
-		return status.Error(codes.InvalidArgument, "invalid AppendEntries or unknown leader")
+		return status.Error(codes.InvalidArgument, "invalid AppendEntries")
 	}
-	if proto.Size(in) > maxRaftMessageSize {
+	if len(in.Entries) > maxAppendEntries || proto.Size(in) > maxRaftMessageSize {
 		return status.Error(codes.ResourceExhausted, "AppendEntries is too large")
+	}
+	if claimed := in.LeaderConfiguration; claimed != nil {
+		if err := statusForConfiguration(claimed); err != nil {
+			return err
+		}
+		if !containsVoter(claimed, in.LeaderId) {
+			return status.Error(codes.InvalidArgument, "leader is absent from its configuration")
+		}
+	}
+	if !containsVoter(r.configuration, in.LeaderId) {
+		claimed := in.LeaderConfiguration
+		// A registered peer can be elected before every old follower has caught
+		// up. Raft peers are trusted to report their election configuration.
+		if claimed == nil || r.peers[in.LeaderId] == nil || !r.knownVotersLocked(claimed) ||
+			!includesVoters(claimed.Voters, r.committedConfig.Voters) ||
+			len(claimed.Voters) <= len(r.committedConfig.Voters) {
+			return status.Error(codes.InvalidArgument, "AppendEntries is from an unknown leader")
+		}
 	}
 	term := in.PrevLogTerm
 	for _, entry := range in.Entries {
-		if entry == nil || len(entry.Payload) == 0 || entry.Term < term || entry.Term > in.Term {
-			return status.Error(codes.InvalidArgument, "invalid log entry")
+		if entry == nil || entry.Term < term || entry.Term > in.Term {
+			return status.Error(codes.InvalidArgument, "invalid log entry term")
 		}
-		if len(entry.Payload) > replication.MaxPayloadSize {
-			return status.Error(codes.ResourceExhausted, "log payload is too large")
+		switch entry.Kind {
+		case entryData:
+			if len(entry.Payload) == 0 || entry.Configuration != nil {
+				return status.Error(codes.InvalidArgument, "invalid data entry")
+			}
+			if len(entry.Payload) > replication.MaxPayloadSize {
+				return status.Error(codes.ResourceExhausted, "log payload is too large")
+			}
+		case entryConfiguration:
+			if len(entry.Payload) != 0 || entry.Term == 0 {
+				return status.Error(codes.InvalidArgument, "invalid configuration entry")
+			}
+			if err := statusForConfiguration(entry.Configuration); err != nil {
+				return err
+			}
+		case entryNoop:
+			if len(entry.Payload) != 0 || entry.Configuration != nil || entry.Term == 0 {
+				return status.Error(codes.InvalidArgument, "invalid no-op entry")
+			}
+		default:
+			return status.Error(codes.InvalidArgument, "unknown log entry kind")
 		}
 		term = entry.Term
 	}
 	return nil
 }
 
-// The request's preceding index/term has already matched. A duplicate or a
-// shorter delayed batch must not remove an otherwise matching local suffix.
-func (r *raftNode) receiveEntriesLocked(in *raftv1.AppendEntriesRequest) error {
+// Validate the entire suffix against its matched prefix before changing term,
+// truncating, or appending. A duplicate batch preserves a longer local suffix.
+func (r *raftNode) planAppendLocked(in *raftv1.AppendEntriesRequest) (int, error) {
+	replace := len(in.Entries)
+	offset, _, err := r.wal.EntryMeta(in.PrevLogIndex)
+	if err != nil {
+		return 0, err
+	}
+	configIndex, config := r.configurationAt(in.PrevLogIndex)
+	committed := max(r.hard.CommitIndex, in.LeaderCommit)
 	for i, entry := range in.Entries {
 		index := in.PrevLogIndex + uint64(i) + 1
-		if r.wal.Matches(index, entry.Term) {
-			continue
-		}
-		if index <= r.hard.CommitIndex {
-			return status.Error(codes.FailedPrecondition, "cannot replace a committed log entry")
-		}
-		if err := r.wal.TruncateAfter(index - 1); err != nil {
-			return r.failLocked(fmt.Errorf("truncate Raft WAL: %w", err))
-		}
-		for _, remaining := range in.Entries[i:] {
-			if _, err := r.wal.AppendTerm(remaining.Term, remaining.Payload); err != nil {
-				return r.failLocked(fmt.Errorf("replicate Raft WAL: %w", err))
+		if i < replace {
+			if !r.wal.Matches(index, entry.Term) {
+				if index <= r.hard.CommitIndex {
+					return 0, status.Error(codes.FailedPrecondition, "cannot replace a committed log entry")
+				}
+				replace = i
+			} else if !r.wal.controlMatches(index, entry) {
+				return 0, status.Error(codes.FailedPrecondition, "matching index and term have different control records")
 			}
 		}
-		break
+		if uint64(len(entry.Payload)) > math.MaxUint64-offset {
+			return 0, status.Error(codes.InvalidArgument, "log data offset would overflow")
+		}
+		offset += uint64(len(entry.Payload))
+		if entry.Kind == entryConfiguration {
+			// A follower may receive joint and final together. LeaderCommit then
+			// proves that the joint record was committed before final was proposed.
+			if configIndex > committed || (i >= replace && !r.knownVotersLocked(entry.Configuration) && !configurationKnownByLeader(entry.Configuration, in.LeaderConfiguration)) {
+				return 0, status.Error(codes.InvalidArgument, "previous configuration is uncommitted or a voter is unknown")
+			}
+			if err := validateTransition(config, entry.Configuration); err != nil {
+				return 0, status.Error(codes.InvalidArgument, err.Error())
+			}
+			configIndex, config = index, entry.Configuration
+		}
+	}
+	return replace, nil
+}
+
+func configurationKnownByLeader(config, leader *raftv1.Configuration) bool {
+	if leader == nil {
+		return false
+	}
+	known := make(map[string]bool, len(leader.OldVoters)+len(leader.Voters))
+	for _, id := range leader.OldVoters {
+		known[id] = true
+	}
+	for _, id := range leader.Voters {
+		known[id] = true
+	}
+	for _, voters := range [][]string{config.OldVoters, config.Voters} {
+		for _, id := range voters {
+			if !known[id] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (r *raftNode) receiveEntriesLocked(in *raftv1.AppendEntriesRequest, replace int) error {
+	if replace < len(in.Entries) {
+		prefix := in.PrevLogIndex + uint64(replace)
+		if err := r.wal.TruncateAfter(prefix); err != nil {
+			return r.failLocked(fmt.Errorf("truncate Raft WAL: %w", err))
+		}
+		r.refreshMembershipLocked()
+		for pending := in.Entries[replace:]; len(pending) > 0; {
+			entry := pending[0]
+			if entry.Kind == entryData {
+				end := 1
+				for end < len(pending) && pending[end].Kind == entryData {
+					end++
+				}
+				if end > 1 {
+					if err := r.wal.appendDataBatch(pending[:end]); err != nil {
+						return r.failLocked(fmt.Errorf("replicate Raft WAL batch: %w", err))
+					}
+					pending = pending[end:]
+					continue
+				}
+			}
+			pending = pending[1:]
+			if entry.Kind == entryConfiguration {
+				// A subsequent configuration proves its predecessor committed.
+				// Persist that boundary before writing the dependent record so a
+				// restart can safely lead and forward a partially committed batch.
+				if err := r.commitLocked(r.configIndex); err != nil {
+					return err
+				}
+			}
+			if _, err := r.wal.appendRaft(entry); err != nil {
+				return r.failLocked(fmt.Errorf("replicate Raft WAL: %w", err))
+			}
+			if entry.Kind == entryConfiguration {
+				r.refreshMembershipLocked()
+			}
+		}
 	}
 	// Only this request's matching prefix is proven to belong to the leader.
-	// A longer local tail may contain entries from a deposed leader.
 	return r.commitLocked(min(in.LeaderCommit, in.PrevLogIndex+uint64(len(in.Entries))))
 }
 
@@ -95,6 +211,7 @@ func (r *raftNode) commitLocked(index uint64) error {
 		return err
 	}
 	r.commitOffset = offset
+	r.committedConfigIndex, r.committedConfig = r.configurationAt(index)
 	r.notifyChangedLocked()
 	select {
 	case r.commitReady <- struct{}{}:
@@ -108,18 +225,26 @@ func (r *raftNode) commitLocked(index uint64) error {
 
 func (r *raftNode) advanceCommitLocked() error {
 	last, _ := r.wal.LastEntry() // Local appends are durable before being published.
-	matches := make([]uint64, 1, len(r.peers)+1)
-	matches[0] = last
-	for id := range r.peers {
-		matches = append(matches, r.matchIndex[id])
+	matches := []uint64{last}
+	for id, index := range r.matchIndex {
+		if containsVoter(r.configuration, id) && index > r.hard.CommitIndex {
+			matches = append(matches, index)
+		}
 	}
 	slices.Sort(matches)
-	quorum := len(matches)/2 + 1
-	index := matches[len(matches)-quorum]
-	// Counting replicas of a previous-term entry cannot commit it. Committing
-	// a current-term entry also commits the entire preceding prefix.
-	if index > r.hard.CommitIndex && r.wal.Matches(index, r.hard.Term) {
-		return r.commitLocked(index)
+	// Only current-term entries may advance commit by replica count.
+	for _, index := range slices.Backward(slices.Compact(matches)) {
+		if index <= r.hard.CommitIndex || !r.wal.Matches(index, r.hard.Term) {
+			break
+		}
+		if hasQuorum(r.configuration, func(id string) bool {
+			if id == r.id {
+				return last >= index
+			}
+			return r.matchIndex[id] >= index
+		}) {
+			return r.commitLocked(index)
+		}
 	}
 	return nil
 }
@@ -140,13 +265,19 @@ func (r *raftNode) appendRequestLocked(id string) (*raftv1.AppendEntriesRequest,
 		Term: r.hard.Term, LeaderId: r.id, PrevLogIndex: prev, PrevLogTerm: term,
 		LeaderCommit: r.hard.CommitIndex,
 	}
+	request.LeaderConfiguration = r.configuration
 	last, _ := r.wal.LastEntry()
 	for index := prev + 1; index <= last && len(request.Entries) < maxAppendEntries; index++ {
 		entry, err := r.wal.ReadEntry(index)
 		if err != nil {
 			return nil, err
 		}
-		request.Entries = append(request.Entries, &raftv1.LogEntry{Term: entry.Term, Payload: entry.Payload})
+		if entry.Kind != entryData && r.recentAcks[id].membershipVersion != membershipVersion {
+			break
+		}
+		request.Entries = append(request.Entries, &raftv1.LogEntry{
+			Term: entry.Term, Payload: entry.Payload, Kind: entry.Kind, Configuration: entry.Configuration,
+		})
 		if proto.Size(request) > maxRaftMessageSize {
 			request.Entries = request.Entries[:len(request.Entries)-1]
 			if len(request.Entries) == 0 {
@@ -185,14 +316,20 @@ func (r *raftNode) heartbeatsLocked(ctx context.Context) {
 				return
 			}
 			if response.Term > r.hard.Term {
-				if err := r.higherTermLocked(response.Term); err == nil {
-					r.resetElectionLocked()
+				if containsVoter(r.configuration, id) {
+					if err := r.higherTermLocked(response.Term); err == nil {
+						r.resetElectionLocked()
+					}
 				}
 				return
 			}
 			if r.role != leader || r.hard.Term != request.Term || response.Term != request.Term {
 				return
 			}
+			ack := r.recentAcks[id]
+			previousVersion := ack.membershipVersion
+			ack.membershipVersion = response.MembershipVersion
+			r.recentAcks[id] = ack
 			if !response.Success {
 				if r.nextIndex[id] > r.matchIndex[id]+1 {
 					r.nextIndex[id]--
@@ -201,14 +338,17 @@ func (r *raftNode) heartbeatsLocked(ctx context.Context) {
 				return
 			}
 			matched := request.PrevLogIndex + uint64(len(request.Entries))
-			r.recentAcks[id] = raftAck{at: time.Now(), commitIndex: min(request.LeaderCommit, matched)}
+			r.recentAcks[id] = raftAck{at: time.Now(), commitIndex: min(request.LeaderCommit, matched),
+				matchIndex: matched, membershipVersion: response.MembershipVersion}
 			r.matchIndex[id] = max(r.matchIndex[id], matched)
 			r.nextIndex[id] = r.matchIndex[id] + 1
 			if err := r.advanceCommitLocked(); err != nil {
 				return
 			}
 			last, _ := r.wal.LastEntry()
-			if r.nextIndex[id] <= last || request.LeaderCommit < r.hard.CommitIndex {
+			// Do not continuously send empty probes to an older binary.
+			if request.LeaderCommit < r.hard.CommitIndex ||
+				(r.nextIndex[id] <= last && (len(request.Entries) > 0 || previousVersion != response.MembershipVersion)) {
 				r.replicateSoonLocked()
 			}
 		}()

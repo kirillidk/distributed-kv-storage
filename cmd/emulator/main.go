@@ -34,11 +34,11 @@ func (c *cluster) handler(host string) http.Handler {
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, _ *http.Request) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		nodes := make([]nodeState, 0, nodeCount)
+		nodes := make([]nodeState, 0, len(c.nodes))
 		for _, n := range c.nodes {
 			nodes = append(nodes, n.nodeState)
 		}
-		jsonReply(w, map[string]any{"nodes": nodes, "links": c.links, "shards": c.shards, "rate": c.rate, "max_rate": maxLoadRate, "events": c.events, "key_count": c.keyCount, "value_bytes": c.valueBytes, "busy": c.busy, "proof": c.proof})
+		jsonReply(w, map[string]any{"controller_pid": os.Getpid(), "project_id": c.projectID, "attached": c.power != nil, "nodes": nodes, "links": c.links, "shards": c.shards, "rate": c.rate, "max_rate": maxLoadRate, "events": c.events, "key_count": c.keyCount, "value_bytes": c.valueBytes, "busy": c.busy, "proof": c.proof, "direct_peers": c.directPeers, "final_demo": c.dashboardEnabled, "default_load_rate": finalLoadRate, "dashboard": c.demoView, "active_load": c.activeLoad})
 	})
 	mux.HandleFunc("GET /api/key", func(w http.ResponseWriter, r *http.Request) {
 		key := r.URL.Query().Get("key")
@@ -64,7 +64,11 @@ func (c *cluster) handler(host string) http.Handler {
 			http.Error(w, "Некорректный запрос", 400)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 1500*time.Millisecond)
+		timeout := 1500 * time.Millisecond
+		if c.power != nil && (a.Action == "kill" || a.Action == "start") {
+			timeout = 15 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
 		if a.Action == "read" {
 			if a.Key == "" {
@@ -79,6 +83,10 @@ func (c *cluster) handler(host string) http.Handler {
 		c.mu.Lock()
 		busy, keys, size := c.busy, c.keyCount, c.valueBytes
 		c.mu.Unlock()
+		if c.directPeers && (a.Action == "isolate" || a.Action == "reconnect") {
+			http.Error(w, directPeersMessage, http.StatusConflict)
+			return
+		}
 		if busy {
 			http.Error(w, "Идёт проверка сохранности", http.StatusConflict)
 			return
@@ -86,21 +94,38 @@ func (c *cluster) handler(host string) http.Handler {
 		var err error
 		switch a.Action {
 		case "proof":
+			if c.power != nil {
+				http.Error(w, "Действие недоступно для Docker", 409)
+				return
+			}
 			c.beginProof()
 		case "restore":
+			if c.power != nil {
+				http.Error(w, "Запустите выбранную реплику", 409)
+				return
+			}
 			err = c.restore()
 		case "start", "kill", "isolate", "reconnect":
-			if a.Index == nil || *a.Index < 0 || *a.Index >= nodeCount {
+			c.mu.Lock()
+			if a.Index == nil || *a.Index < 0 || *a.Index >= len(c.nodes) {
+				c.mu.Unlock()
 				http.Error(w, "Неизвестный узел", 400)
 				return
 			}
+			name := c.nodes[*a.Index].Name
+			c.mu.Unlock()
+			if c.power != nil {
+				err = c.power(ctx, name, a.Action == "start")
+				break
+			}
+
 			switch a.Action {
 			case "start":
 				err = c.start(*a.Index)
 			case "kill":
 				err = c.kill(*a.Index)
 			default:
-				c.setNetwork(*a.Index, a.Action == "reconnect")
+				err = c.setNetwork(*a.Index, a.Action == "reconnect")
 			}
 		case "load":
 			if a.Rate == nil || *a.Rate < 0 || *a.Rate > maxLoadRate {
@@ -165,12 +190,8 @@ func binary(name string) (string, error) {
 	return path, nil
 }
 
-func run(ctx context.Context, port int) error {
+func run(ctx context.Context, port int, manifestPath string, options clusterOptions, final *finalDemo) error {
 	repl, err := binary("repl")
-	if err != nil {
-		return err
-	}
-	engine, err := binary("kv-engine")
 	if err != nil {
 		return err
 	}
@@ -184,39 +205,117 @@ func run(ctx context.Context, port int) error {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	c, err := newCluster(dir, repl, engine)
+	if final != nil {
+		if err := final.configure(manifestPath, &options); err != nil {
+			return err
+		}
+	}
+	log.Printf("Preparing cluster from manifest %s", manifestPath)
+	c, err := startCluster(ctx, dir, repl, manifestPath, options)
 	if err != nil {
 		return err
 	}
-	defer c.close()
+	defer func() {
+		c.close()
+		if final != nil && final.stat != nil {
+			final.stat.stop()
+		}
+	}()
+
+	var proxyDone <-chan struct{}
+	var proxy *demoProcess
+	if final != nil {
+		// Each snapshot is immutable for the lifetime of the demo.
+		snapshot := c.nodes[0].manifest
+		proxyArgs := []string{"--manifest", snapshot, "--listen", options.proxyAddress, "--column-manifest", c.columnPath}
+		proxy, err = startDemoProcess("grpc-proxy", proxyArgs...)
+		if err != nil {
+			return err
+		}
+		defer proxy.stop()
+		final.stat, err = startDemoProcess("clusterstat", "--manifest", snapshot, "--listen", final.statAddress)
+		if err != nil {
+			return err
+		}
+		proxyDone = proxy.done
+		state, err := final.waitReady(ctx, c, proxy)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		c.dashboardEnabled = true
+		c.workers.Go(func() { final.observe(c.ctx, c) })
+		final.printReady(l.Addr().String(), state)
+		fmt.Printf("\nkvctl --address %s\n\n", options.proxyAddress)
+	}
 	host := l.Addr().String()
 	srv := &http.Server{Handler: c.handler(host), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second}
-	log.Printf("Демо кластера: http://%s", host)
+	log.Printf("Cluster demo at http://%s (manifest %s)", host, manifestPath)
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(l) }()
+	var stopReason error
 	select {
 	case err := <-done:
 		return err
 	case <-ctx.Done():
-		shutdown, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-		defer cancel()
-		if err := srv.Shutdown(shutdown); err != nil {
-			return err
-		}
-		err := <-done
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
-		}
-		return err
+	case <-proxyDone:
+		stopReason = proxy.exitError()
 	}
+	shutdown, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdown); err != nil {
+		_ = srv.Close()
+		return errors.Join(stopReason, err)
+	}
+	if err := <-done; !errors.Is(err, http.ErrServerClosed) {
+		return errors.Join(stopReason, err)
+	}
+	return stopReason
 }
 
 func main() {
 	port := flag.Int("port", 8090, "local UI port")
+	manifestPath := flag.String("manifest", "cmd/emulator/testdata/isolated.yaml", "local cluster YAML manifest")
+	direct := flag.Bool("direct-peers", false, "use direct repl peer connections and disable network isolation")
+	proxy := flag.String("proxy-address", "", "route demo writes through this gRPC proxy")
+	finalMode := flag.Bool("final", false, "manage grpc-proxy and clusterstat for the final demo")
+	seed := flag.Bool("seed-final", false, "write demo JSON and control keys through grpc-proxy")
+	stat := flag.String("clusterstat-address", "127.0.0.1:8080", "clusterstat HTTP address for the final demo")
+	startupTimeout := flag.Duration("startup-timeout", 45*time.Second, "time to wait for replicas and a quorum per shard")
+	dataDir := flag.String("final-data-dir", ".demo-data/presentation", "directory for the final demo's rollout state and token")
+	attachManifest := flag.String("attach-manifest", "", "attach the UI to an existing cluster without starting nodes")
+	attachProxy := flag.String("attach-proxy-address", "", "proxy address for attached UI")
 	flag.Parse()
+	if *startupTimeout <= 0 {
+		log.Fatal("--startup-timeout must be positive")
+	}
+	if *attachManifest != "" {
+		if *attachProxy == "" {
+			log.Fatal("--attach-proxy-address is required with --attach-manifest")
+		}
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		if err := runAttached(ctx, *port, *attachManifest, *attachProxy, *stat); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	options := clusterOptions{directPeers: *direct, proxyAddress: *proxy}
+	var final *finalDemo
+	if *finalMode {
+		final = &finalDemo{startupTimeout: *startupTimeout, statAddress: *stat, dataDir: *dataDir}
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	if err := run(ctx, *port); err != nil {
+	if *seed {
+		if err := seedFinal(ctx, *proxy, *manifestPath); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if err := run(ctx, *port, *manifestPath, options, final); err != nil {
 		log.Fatal(err)
 	}
 }

@@ -1,7 +1,8 @@
 # Distributed KV Storage
 
-Distributed key-value storage written in Go. The project includes `kv-engine`,
-`repl`, `kvctl`, `clusterstat`, and a local demo controller, `emulator`.
+Distributed key-value storage written in Go. `kvctl` deploys `kv-engine`,
+`repl`, `grpc-proxy` and `clusterstat` with Docker Compose. The optional
+`emulator` provides a web UI for the demo.
 
 ## API contracts
 
@@ -79,25 +80,126 @@ errors show the gRPC status code and the session remains open.
 
 ## Cluster manifest and sharding
 
-The version 1 manifest accepts compact `shard_sets` and explicit `shards`.
-Each replica has its own engine and WAL directory. The example defines 64
-shards across 21 repl nodes, with three voting replicas per shard.
-[Example manifest](examples/cluster.yaml) · [Explicit manifest format](docs/manifest.md)
+The [version 1 manifest](docs/manifest.md) uses `shard_count` for the number of shards
+and groups the default `build` and columns under `shards`. Each entry in
+`engine_builds` names an engine command with its arguments. The manifest also accepts
+multiple `shard_sets` or an explicit `shards` list. Each replica has its own engine
+and WAL directory. The four [Docker Compose manifests](examples/) describe successive
+states of the same cluster.
+
+| Target | Change from the previous state |
+| --- | --- |
+| [base.yaml](examples/base.yaml) | Seven shards, three columns, 21 engines using `stable` |
+| [selected.yaml](examples/selected.yaml) | Switch shards 0, 1, 3, 5 and 6 in C to `compressed` with `shards: "0-1, 3, 5-6"` |
+| [column.yaml](examples/column.yaml) | Switch the remaining shards 2 and 4 in C to `compressed` |
+| [with-d.yaml](examples/with-d.yaml) | Add column D with seven new replicas, keeping the 21 existing engines |
+
+Inspect the explicit node addresses, replica paths and engine commands offline.
 
 ```sh
-repl manifest expand --manifest examples/cluster.yaml
-repl manifest plan --current cluster.yaml --desired next.yaml
-repl manifest apply --current cluster.yaml --desired next.yaml
+go run ./cmd/kvctl manifest expand -f examples/base.yaml
 ```
 
-Engine profiles support updating one replica or a column across shards.
-`apply` requires the shared `REPL_MANIFEST_TOKEN` set on the repl nodes
-and in the CLI environment. Run `make demo` to start a smaller
-cluster and exercise requests through its UI.
+Apply a target with `kvctl apply -f PATH`. The manifest's `cluster_id`
+selects the saved Compose project. The CLI reads actual state from the
+coordinator, then submits the approved revision inside the Compose network.
 
-A key selects index `CRC32-IEEE(key bytes) % len(shards)` in the lexicographically
-sorted shard IDs. Reordering the manifest preserves placement. Each engine
-rejects keys outside its shard with `FailedPrecondition`. [Go key placement function](api/sharding/sharding.go)
+The command previews the diff against the last fully applied configuration.
+Only `y` or `yes` submits the previewed changes. Press Enter or type `n` to
+cancel. New operations process one shard at a time. If the revision or
+generation changes before confirmation, review the new diff before applying.
+An identical target needs no confirmation. Repeating an active target follows
+its progress.
+
+The [key placement function](api/sharding/sharding.go) uses
+`CRC32-IEEE(key bytes) % len(shards)` over lexicographically sorted shard IDs.
+Reordering the manifest preserves placement. A running cluster rejects changes
+to shard count or IDs because existing keys would need to be redistributed.
+Adding a column leaves placement unchanged.
+
+## Docker Compose demo
+
+`kvctl up`, `apply` and `down` manage Docker Compose projects.
+`kvctl --cluster ID` resolves the proxy from the saved Compose project.
+Start Docker with Compose and install the client from
+the repository root. The seven-shard examples use the project ID `final`.
+
+`kvctl up` builds and starts the cluster, attaches the replica dashboard and
+prints its URL. Open the link in the terminal. The default is
+[127.0.0.1:8090/#replicas](http://127.0.0.1:8090/#replicas). If another
+process is using 8090, the dashboard picks a free loopback port.
+Run subsequent commands in the same shell if you set `KVCTL_HOME` there.
+
+```sh
+go install ./cmd/kvctl
+kvctl up -f examples/base.yaml
+kvctl --cluster final set order-0 paid 0
+kvctl --cluster final set order-1 packed 0
+kvctl --cluster final set order-3 shipped 0
+
+kvctl apply -f examples/selected.yaml
+kvctl apply -f examples/column.yaml
+kvctl apply -f examples/column.yaml
+kvctl apply -f examples/with-d.yaml
+
+kvctl --cluster final get order-0
+kvctl --cluster final get order-1
+kvctl --cluster final get order-3
+kvctl down final
+```
+
+Confirm each diff with `y`. The expected engine replacements are five, two,
+zero on repeat with the same generation, and zero when adding D. The last
+step adds seven learner containers and admits their replicas one shard at a
+time. The 21 original engines and the proxy keep running during that step.
+The matrix shows 28/28 ready replicas and the four-voter quorum of three.
+Start background writes from the matrix before adding the column.
+
+`kvctl down final` stops the project's dashboard and containers, keeping
+the data. Use `kvctl up --no-ui -f examples/base.yaml` to skip starting
+the dashboard. `kvctl demo stop final` stops only the dashboard.
+`kvctl demo final` starts it again or prints the existing URL.
+
+The first `up` builds the images and waits for a ready leader with quorum in
+each shard. The proxy and clusterstat bind to loopback on ports 9000 and 8080.
+Show or validate the generated Compose file offline with
+`kvctl cluster render -f examples/base.yaml`. Use `kvctl cluster list`,
+`kvctl cluster status final`, or `kvctl cluster logs final --node shard-1-c`
+to inspect the deployment.
+
+To warm the actual show project, run `kvctl up -f examples/base.yaml` and
+`kvctl down final` in advance. The images, project configuration and volumes
+remain available. After adding D, reopen the saved topology with
+`kvctl up -f examples/with-d.yaml`. For a clean rehearsal keep the same
+`cluster_id` across all four copies, and choose an ID unique to that rehearsal.
+A different `KVCTL_HOME` by itself still refers to the same Docker project
+name for a given ID. After confirmation, `kvctl cluster destroy ID` stops
+the project's attached UI and permanently deletes the deployment and its
+data.
+
+### Compression metrics
+
+The matrix compares logical and stored value bytes, the Go memory limit,
+and RSS independently. The B/C panel waits for the workload to drain and
+both offsets to converge. Missing measurements appear as a dash.
+The demo reads metrics through clusterstat in Docker. Prometheus is optional.
+
+## Network isolation demo
+
+Run `make demo` to test network failures in a separate emulator. It starts
+local processes with [a loopback manifest](cmd/emulator/testdata/isolated.yaml),
+routes traffic through TCP proxies and keeps its data under
+`.demo-data/isolated/`. The emulator needs port 8090. If the Docker UI is
+already running, `kvctl demo stop final` releases that port while the
+Docker cluster keeps running.
+
+Select a node in the UI and isolate it to see the remaining replicas
+retain a majority. Use **Восстановить узлы** to reconnect it. Press Ctrl+C
+in the terminal to stop the emulator and its child processes.
+
+For a custom topology, run `make demo DEMO_MANIFEST=path/to/manifest.yaml`
+with free loopback addresses and a separate WAL directory per replica.
+The `make demo-large` stress test uses 480 local nodes and 160 shards.
 
 ## Development
 

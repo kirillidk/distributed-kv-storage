@@ -9,3 +9,8 @@ examples
 
 *.out
 coverage.*
+
+.demo-bin
+.demo-data
+.kvctl
+bin
