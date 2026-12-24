@@ -17,7 +17,7 @@ remain readable. Use `engine_builds`, `build` and `build_overrides` in new files
 The following excerpt omits addresses, defaults and engine commands.
 
 ```yaml
-cluster_id: final-7
+cluster_id: final
 shard_count: 7
 engines_per_node: 1
 shards:
@@ -121,7 +121,7 @@ kvctl apply -f examples/selected.yaml
 kvctl apply -f examples/column.yaml
 kvctl apply -f examples/column.yaml
 kvctl apply -f examples/with-d.yaml
-kvctl down final-7
+kvctl down final
 ```
 
 The first update replaces five engines in column C on shards 0, 1, 3, 5 and 6.
