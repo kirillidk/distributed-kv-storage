@@ -33,26 +33,13 @@ func (d *finalDemo) expandIfRequested(ctx context.Context, c *cluster) error {
 	if state.GetOperation().GetRevision() != plan.Desired.Revision() && state.TopologyRevision != plan.Desired.TopologyRevision() {
 		return nil
 	}
-	c.controlMu.Lock()
-	defer c.controlMu.Unlock()
-	c.mu.Lock()
-	busy := c.busy
-	c.mu.Unlock()
-	if busy || c.ctx.Err() != nil {
-		return nil
+	started, err := c.startColumn(plan)
+	if err != nil || !started {
+		return err
 	}
-	if len(c.nodes) == len(d.base.Nodes) {
-		if err := c.attachColumn(plan); err != nil {
-			return err
-		}
-	}
-	for i := len(d.base.Nodes); i < len(c.nodes); i++ {
-		if err := c.start(i); err != nil {
-			return err
-		}
-	}
-	// Only the read-only collector needs a new process. The proxy, all old
-	// replicas and the browser session stay connected during expansion.
+
+	// Draining clusterstat can take several seconds. Keep the dashboard
+	// controls available while the observer restarts the collector.
 	d.stat.stop()
 	next, err := startDemoProcess("clusterstat", "--manifest", c.columnPath, "--listen", d.statAddress)
 	if err != nil {
@@ -61,6 +48,29 @@ func (d *finalDemo) expandIfRequested(ctx context.Context, c *cluster) error {
 	d.stat = next
 	d.base = plan.Desired
 	return nil
+}
+
+func (c *cluster) startColumn(plan *manifest.ColumnAdditionPlan) (bool, error) {
+	c.controlMu.Lock()
+	defer c.controlMu.Unlock()
+	c.mu.Lock()
+	busy := c.busy
+	c.mu.Unlock()
+	if busy || c.ctx.Err() != nil {
+		return false, nil
+	}
+	first := len(plan.Current.Nodes)
+	if len(c.nodes) == first {
+		if err := c.attachColumn(plan); err != nil {
+			return false, err
+		}
+	}
+	for i := first; i < len(c.nodes); i++ {
+		if err := c.start(i); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 func (c *cluster) attachColumn(plan *manifest.ColumnAdditionPlan) error {
