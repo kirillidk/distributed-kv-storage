@@ -3,8 +3,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -33,12 +37,39 @@ func runAttached(ctx context.Context, port int, manifestPath, proxyAddress, stat
 		return err
 	}
 	defer conn.Close()
+	diagnostics := &http.Client{Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	defer diagnostics.CloseIdleConnections()
 	ctx, cancel := context.WithCancel(ctx)
 	c := &cluster{
 		clusterOptions: clusterOptions{directPeers: true}, dashboardEnabled: true,
 		writeClient: kvv1.NewKVServiceClient(conn), ctx: ctx, keyCount: 256, valueBytes: 4096,
 		power: func(ctx context.Context, node string, start bool) error {
 			return store.NodePower(ctx, m.ClusterID, node, start)
+		},
+		isolate: func(ctx context.Context, node string, blocked bool) error {
+			return store.NodeIsolation(ctx, m.ClusterID, node, blocked)
+		},
+		readAttached: func(ctx context.Context, key string) ([]reading, error) {
+			payload, err := json.Marshal(map[string]string{"key": key})
+			if err != nil {
+				return nil, err
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+statAddress+"/api/v1/replica-readings", bytes.NewReader(payload))
+			if err != nil {
+				return nil, err
+			}
+			req.Header.Set("Content-Type", "application/json")
+			res, err := diagnostics.Do(req)
+			if err != nil {
+				return nil, err
+			}
+			defer res.Body.Close()
+			if res.StatusCode != http.StatusOK {
+				return nil, fmt.Errorf("сравнение реплик недоступно: clusterstat HTTP %d", res.StatusCode)
+			}
+			var rows []reading
+			err = json.NewDecoder(io.LimitReader(res.Body, 8<<20)).Decode(&rows)
+			return rows, err
 		},
 	}
 	c.projectID = m.ClusterID
@@ -158,15 +189,19 @@ func (c *cluster) updateAttachedReplicas(view *demoView) {
 	for i := range c.nodes {
 		n := &c.nodes[i]
 		_, n.Running = view.Replicas[n.Name]
+		n.Isolated, n.IsolationAvailable = view.isolation[n.Name]
 	}
 	for _, sh := range c.shards {
 		for _, r := range sh.Replicas {
 			nodeID := c.nodes[r.Node].Name
 			report := view.Replicas[nodeID][sh.ID]
 			r.Ready = report.Ready
-			r.Leader = report.LeaderID == nodeID && report.HasQuorum
+			r.Leader = !c.nodes[r.Node].Isolated && report.LeaderID == nodeID && report.HasQuorum
 			r.Offset = report.Applied
 		}
+	}
+	for _, link := range c.links {
+		link.Up = !c.nodes[link.A].Isolated && !c.nodes[link.B].Isolated
 	}
 }
 

@@ -84,7 +84,7 @@ func (r *raftNode) beginJoin(ctx context.Context, request *replv1.JoinShardReque
 	if response, err := r.joinStatus(ctx, request.OperationId, request.NodeId, request); response != nil || err != nil {
 		return response, err
 	}
-	conn, err := grpc.NewClient(request.ReplAddress, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithDisableRetry())
+	conn, err := r.isolation.dial(request.ReplAddress)
 	if err != nil {
 		return nil, err
 	}

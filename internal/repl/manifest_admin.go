@@ -50,7 +50,10 @@ func (s *replAdminServer) GetManifestStatus(_ context.Context, in *replv1.GetMan
 	if in.GetClusterId() != a.topology.ClusterID {
 		return nil, status.Error(codes.FailedPrecondition, "cluster_id does not match this cluster")
 	}
-	response := &replv1.GetManifestStatusResponse{NodeId: a.nodeID, TopologyRevision: a.activeLayout()}
+	response := &replv1.GetManifestStatusResponse{
+		NodeId: a.nodeID, TopologyRevision: a.activeLayout(),
+		DemoIsolationAvailable: a.services.isolation != "", DemoIsolated: a.services.isolation.isolated(),
+	}
 	if a.state != nil && a.nodeID == a.topology.Coordinator() {
 		a.state.mu.Lock()
 		response.CurrentRevision = a.state.data.Current.Revision()

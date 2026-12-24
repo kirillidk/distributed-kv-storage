@@ -24,9 +24,10 @@ import (
 )
 
 type nodeState struct {
-	Name     string `json:"name"`
-	Running  bool   `json:"running"`
-	Isolated bool   `json:"isolated"`
+	Name               string `json:"name"`
+	Running            bool   `json:"running"`
+	Isolated           bool   `json:"isolated"`
+	IsolationAvailable bool   `json:"isolation_available"`
 }
 
 type node struct {
@@ -89,6 +90,8 @@ type cluster struct {
 	clusterOptions
 	projectID        string
 	power            func(context.Context, string, bool) error
+	isolate          func(context.Context, string, bool) error
+	readAttached     func(context.Context, string) ([]reading, error)
 	writeConn        *grpc.ClientConn
 	writeClient      kvv1.KVServiceClient
 	mu               sync.Mutex

@@ -24,6 +24,7 @@ func TestRenderCompose(t *testing.T) {
 	require.Len(t, c.Networks, 1)
 	require.Equal(t, []string{"127.0.0.1:19000:9000"}, c.Services[Proxy].Ports)
 	require.Equal(t, []string{"127.0.0.1:18080:8080"}, c.Services[Clusterstat].Ports)
+	require.Equal(t, []string{"KVCTL_DEMO_REPLICA_READS=1"}, c.Services[Clusterstat].Environment)
 	builds := 0
 	for _, svc := range c.Services {
 		if svc.Build != nil {
@@ -34,7 +35,7 @@ func TestRenderCompose(t *testing.T) {
 	for _, n := range m.Nodes {
 		svc := c.Services[NodeService(n.ID)]
 		require.Empty(t, svc.Ports)
-		require.Equal(t, []string{TokenEnv}, svc.Environment)
+		require.Equal(t, []string{TokenEnv, "KVCTL_DEMO_ISOLATION_FILE=" + IsolationFile}, svc.Environment)
 		require.Len(t, svc.Networks["cluster"].Aliases, 1)
 		require.Contains(t, svc.Command, n.ID)
 	}

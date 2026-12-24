@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -62,6 +63,47 @@ func TestProxyAddressRequiresRunningProject(t *testing.T) {
 			require.Empty(t, addr)
 		}
 	}
+}
+
+func TestNodeIsolationRequiresOwnedProjectAndKnownNode(t *testing.T) {
+	t.Setenv("KVCTL_HOME", t.TempDir())
+	store, err := NewStore()
+	require.NoError(t, err)
+	m, err := manifest.Load("../../examples/base.yaml")
+	require.NoError(t, err)
+	const owner = "11111111111111111111111111111111"
+	require.NoError(t, store.withProject(t.Context(), m.ClusterID, true, func(p *project) error {
+		p.docker.Owner = owner
+		require.NoError(t, p.initialize(m, docker.Options{}.WithDefaults(), []byte("compose"), "test-token"))
+		p.state.Lifecycle = "running"
+		return p.save()
+	}))
+	var commands [][]string
+	actualOwner := owner
+	store.Runner = func(_ context.Context, args, _ []string, stdout, _ io.Writer) error {
+		switch {
+		case args[0] == "container" && args[1] == "ls":
+			_, _ = io.WriteString(stdout, "container-id")
+		case args[0] == "container" && args[1] == "inspect":
+			_, _ = io.WriteString(stdout, `{"kvctl.owner":"`+actualOwner+`","com.docker.compose.project":"`+docker.ProjectName(m.ClusterID)+`"}`)
+		case args[0] == "compose":
+			commands = append(commands, args[9:])
+		}
+		return nil
+	}
+	node := m.Nodes[0].ID
+	require.Error(t, store.NodeIsolation(t.Context(), m.ClusterID, "unknown", true))
+	actualOwner = "foreign"
+	require.ErrorContains(t, store.NodeIsolation(t.Context(), m.ClusterID, node, true), "belongs to another deployment")
+	require.Empty(t, commands)
+	actualOwner = owner
+	require.NoError(t, store.NodeIsolation(t.Context(), m.ClusterID, node, true))
+	require.NoError(t, store.NodeIsolation(t.Context(), m.ClusterID, node, false))
+	service := docker.NodeService(node)
+	require.Equal(t, [][]string{
+		{"exec", "-T", service, "touch", docker.IsolationFile},
+		{"exec", "-T", service, "rm", "-f", docker.IsolationFile},
+	}, commands)
 }
 
 func TestPendingPromotionRequiresConfirmedRevision(t *testing.T) {

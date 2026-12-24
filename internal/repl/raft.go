@@ -58,6 +58,7 @@ type raftNode struct {
 	id                   string
 	clusterID            string
 	shardID              string
+	isolation            demoIsolation
 	peers                map[string]raftv1.RaftServiceClient
 	peerClosers          map[string]func() error
 	peerAddresses        map[string]string
@@ -92,7 +93,8 @@ type raftNode struct {
 	stopped              bool
 	fatalErr             error
 	logger               *slog.Logger
-	onLeaderChange       func(bool)
+	leaderReady          bool
+	onLeaderReady        func(bool)
 }
 
 func newRaftNode(id string, peers map[string]raftv1.RaftServiceClient, wal *WAL, statePath string, timing raftTiming, logger *slog.Logger) (*raftNode, error) {
@@ -167,7 +169,23 @@ func (r *raftNode) status() raftStatus {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return raftStatus{CommittedConfig: r.committedConfig, Role: r.role, Term: r.hard.Term, VotedFor: r.hard.VotedFor, LeaderID: r.leaderID,
-		CommitOffset: r.commitOffset, HasQuorum: r.role == leader && !r.stopped && !r.transferring && r.quorumLocked(time.Now())}
+		CommitOffset: r.commitOffset, HasQuorum: r.hasLeaderQuorumLocked()}
+}
+
+func (r *raftNode) hasLeaderQuorumLocked() bool {
+	return r.role == leader && !r.stopped && !r.transferring && r.quorumLocked(time.Now())
+}
+
+// An isolated leader retains its role until it learns of a higher term.
+// Stop advertising it to the proxy once its majority acknowledgements expire.
+func (r *raftNode) updateLeaderHealthLocked() {
+	ready := r.hasLeaderQuorumLocked()
+	if ready != r.leaderReady {
+		r.leaderReady = ready
+		if r.onLeaderReady != nil {
+			r.onLeaderReady(ready)
+		}
+	}
 }
 
 func (r *raftNode) signalLocked() {
@@ -183,7 +201,6 @@ func (r *raftNode) resetElectionLocked() {
 }
 
 func (r *raftNode) roleLocked(role raftRole, leaderID string) {
-	wasLeader := r.role == leader
 	if r.role != role || r.leaderID != leaderID {
 		r.logger.Info("raft role changed", "role", role, "term", r.hard.Term, "leader_id", leaderID)
 	}
@@ -192,9 +209,7 @@ func (r *raftNode) roleLocked(role raftRole, leaderID string) {
 		r.transferring = false
 	}
 	r.notifyChangedLocked()
-	if r.onLeaderChange != nil && wasLeader != (role == leader) {
-		r.onLeaderChange(role == leader)
-	}
+	r.updateLeaderHealthLocked()
 	r.signalLocked()
 }
 

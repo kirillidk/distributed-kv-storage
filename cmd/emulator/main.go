@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	kvv1 "github.com/kirillidk/distributed-kv-storage/api/gen/go/kv/v1"
 	"google.golang.org/grpc/status"
 )
 
@@ -65,17 +66,31 @@ func (c *cluster) handler(host string) http.Handler {
 			return
 		}
 		timeout := 1500 * time.Millisecond
-		if c.power != nil && (a.Action == "kill" || a.Action == "start") {
+		if c.power != nil && (a.Action == "kill" || a.Action == "start" || a.Action == "isolate" || a.Action == "reconnect") {
 			timeout = 15 * time.Second
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
-		if a.Action == "read" {
+		if a.Action == "read" || a.Action == "read-proxy" {
 			if a.Key == "" {
 				http.Error(w, "Введите ключ", 400)
 				return
 			}
-			jsonReply(w, map[string]any{"shard": c.shardForKey(a.Key).ID, "readings": c.read(ctx, a.Key)})
+			if a.Action == "read-proxy" {
+				if c.power == nil {
+					http.Error(w, "Чтение через Docker proxy недоступно", 409)
+					return
+				}
+				response, err := c.writeClient.Get(ctx, &kvv1.GetRequest{Key: []byte(a.Key)})
+				jsonReply(w, reading{Node: "proxy", Value: string(response.GetValue()), Code: status.Code(err).String()})
+				return
+			}
+			rows, err := c.compare(ctx, a.Key)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusServiceUnavailable)
+				return
+			}
+			jsonReply(w, map[string]any{"shard": c.shardForKey(a.Key).ID, "readings": rows})
 			return
 		}
 		c.controlMu.Lock()
@@ -83,7 +98,8 @@ func (c *cluster) handler(host string) http.Handler {
 		c.mu.Lock()
 		busy, keys, size := c.busy, c.keyCount, c.valueBytes
 		c.mu.Unlock()
-		if c.directPeers && (a.Action == "isolate" || a.Action == "reconnect") {
+		network := a.Action == "isolate" || a.Action == "reconnect"
+		if c.directPeers && c.isolate == nil && network {
 			http.Error(w, directPeersMessage, http.StatusConflict)
 			return
 		}
@@ -112,10 +128,18 @@ func (c *cluster) handler(host string) http.Handler {
 				http.Error(w, "Неизвестный узел", 400)
 				return
 			}
-			name := c.nodes[*a.Index].Name
+			n := c.nodes[*a.Index].nodeState
 			c.mu.Unlock()
 			if c.power != nil {
-				err = c.power(ctx, name, a.Action == "start")
+				if network {
+					if !n.Running || !n.IsolationAvailable {
+						http.Error(w, "Узел не готов к изоляции", http.StatusConflict)
+						return
+					}
+					err = c.isolate(ctx, n.Name, a.Action == "isolate")
+				} else {
+					err = c.power(ctx, n.Name, a.Action == "start")
+				}
 				break
 			}
 

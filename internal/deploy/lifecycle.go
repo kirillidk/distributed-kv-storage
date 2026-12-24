@@ -293,6 +293,28 @@ func (s *Store) Down(ctx context.Context, id string, destroy bool, out, diag io.
 
 // NodePower only addresses a service present in this deployment's manifests.
 func (s *Store) NodePower(ctx context.Context, id, nodeID string, start bool) error {
+	action := "stop"
+	if start {
+		action = "start"
+	}
+	return s.withOwnedNode(ctx, id, nodeID, func(p docker.Project, service string) error {
+		return p.Compose(ctx, "", io.Discard, io.Discard, action, service)
+	})
+}
+
+// NodeIsolation changes a fixed marker on the node's writable container layer.
+func (s *Store) NodeIsolation(ctx context.Context, id, nodeID string, isolated bool) error {
+	command := []string{"rm", "-f"}
+	if isolated {
+		command = []string{"touch"}
+	}
+	return s.withOwnedNode(ctx, id, nodeID, func(p docker.Project, service string) error {
+		args := append([]string{"exec", "-T", service}, command...)
+		return p.Compose(ctx, "", io.Discard, io.Discard, append(args, docker.IsolationFile)...)
+	})
+}
+
+func (s *Store) withOwnedNode(ctx context.Context, id, nodeID string, run func(docker.Project, string) error) error {
 	return s.withProject(ctx, id, false, func(p *project) error {
 		if p.state.Lifecycle != "running" {
 			return fmt.Errorf("cluster %q is %s", id, p.state.Lifecycle)
@@ -310,10 +332,6 @@ func (s *Store) NodePower(ctx context.Context, id, nodeID string, start bool) er
 		if _, err := p.docker.Owned(ctx); err != nil {
 			return err
 		}
-		action := "stop"
-		if start {
-			action = "start"
-		}
-		return p.docker.Compose(ctx, "", io.Discard, io.Discard, action, docker.NodeService(nodeID))
+		return run(p.docker, docker.NodeService(nodeID))
 	})
 }

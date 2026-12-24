@@ -72,11 +72,13 @@ form { padding: 8px 12px 0 }
 .fields input,.load-config input { width: 100%; display: block; color: var(--text); border: 1px solid var(--line); background: #12161c; font: .875rem var(--mono); padding: 6px 8px; border-radius: 5px; margin-top: 3px; min-width: 0 }
 .key-actions { margin-top: 7px }
 #key-route { font-size: .8125rem; color: var(--mute); overflow-wrap: anywhere }
+#result { padding: 6px 12px 0; font-size: .875rem; overflow-wrap: anywhere }
+#result:empty { display: none }
 .read-caption { align-items: baseline; padding: 6px 12px 3px; font-size: .8125rem; color: var(--mute) }
 .read-caption label { white-space: nowrap; display: flex; align-items: center; gap: 3px }
 #watch { accent-color: var(--mint); margin: 0 }
 #readings { padding: 0 12px 7px; min-height: 78px }
-.reading { display: grid; grid-template-columns: 70px 1fr auto; gap: 8px; align-items: baseline; padding: 4px 0; font: .875rem var(--mono); border-bottom: 1px solid #2b333c }
+.reading { display: grid; grid-template-columns: minmax(9rem, 28%) minmax(0, 1fr) auto; gap: 8px; align-items: baseline; padding: 4px 0; font: .875rem var(--mono); border-bottom: 1px solid #2b333c }
 .reading:last-child { border: 0 }
 .reading span { overflow-wrap: anywhere; color: var(--mute) }
 .reading code { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 3.2em; overflow-y: auto }
@@ -212,6 +214,7 @@ time { white-space: nowrap; color: var(--mute); font: .75rem var(--mono) }
 #detail-info dt { color: var(--mute) }
 #detail-info dd { margin: 0; text-align: right; overflow-wrap: anywhere }
 #detail-error { color: var(--red); margin: 12px 0 }
+.detail-actions { margin-block: 12px }
 #diagram { width: 100%; margin-top: 12px }
 @media(max-width: 1150px) { .bar .meta { display: none } }
 @media(max-width: 850px) {

@@ -24,6 +24,7 @@ import (
 // Each replica is an independent Raft state machine with one local engine.
 type replicaRuntime struct {
 	placement            manifest.LocalReplica
+	isolation            demoIsolation
 	replAddr             string
 	logger, engineLogger *slog.Logger
 	engineConn           *grpc.ClientConn
@@ -74,7 +75,7 @@ func (r *replicaRuntime) open(peerConns map[string]*grpc.ClientConn, timing raft
 	for _, peer := range local.Peers {
 		conn := peerConns[peer.ID]
 		if conn == nil {
-			conn, err = grpc.NewClient(peer.Repl.ConnectAddr, credentials)
+			conn, err = r.isolation.dial(peer.Repl.ConnectAddr)
 			if err != nil {
 				return fmt.Errorf("create Raft peer %q: %w", peer.ID, err)
 			}
@@ -96,6 +97,7 @@ func (r *replicaRuntime) open(peerConns map[string]*grpc.ClientConn, timing raft
 		return err
 	}
 	raft.clusterID, raft.shardID = local.Shard.ClusterID, local.Shard.ShardID
+	raft.isolation = r.isolation
 	raft.setPeerAddress(local.NodeID, r.replAddr)
 	for _, peer := range local.Peers {
 		raft.setPeerAddress(peer.ID, peer.Repl.ConnectAddr)
@@ -126,7 +128,7 @@ func (r *replicaRuntime) registerHealth(healthServer *health.Server, onlyReplica
 		setHealth(replv1.ReplService_ServiceDesc.ServiceName, engineReady && leaderReady)
 	}
 	update()
-	r.raft.onLeaderChange = func(ready bool) {
+	r.raft.onLeaderReady = func(ready bool) {
 		mu.Lock()
 		defer mu.Unlock()
 		leaderReady = ready
@@ -173,6 +175,7 @@ type replicaServices struct {
 	raftv1.UnimplementedRaftServiceServer
 	clusterID string
 	replicas  map[string]*replicaRuntime
+	isolation demoIsolation
 }
 
 func (s *replicaServices) lookup(clusterID, shardID string) (*replicaRuntime, error) {

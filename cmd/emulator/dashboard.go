@@ -77,6 +77,7 @@ type demoView struct {
 	ComparisonGeneration uint64                            `json:"comparison_generation,string"`
 	Quorum               map[string]*bool                  `json:"quorum"`
 	Settled              map[string]bool                   `json:"settled"`
+	isolation            map[string]bool
 }
 
 func browseError(message string) string {
@@ -295,7 +296,7 @@ func (d *finalDemo) collect(ctx context.Context, client *http.Client, previous *
 		})
 	}
 	calls.Wait()
-	view := &demoView{At: time.Now(), Replicas: make(map[string]map[string]replicaView)}
+	view := &demoView{At: time.Now(), Replicas: make(map[string]map[string]replicaView), isolation: make(map[string]bool)}
 	if d.column != nil && coordinator.GetOperation().GetRevision() == d.column.Desired.Revision() {
 		view.JoiningColumn = d.column.Column
 	}
@@ -321,6 +322,9 @@ func (d *finalDemo) collect(ctx context.Context, client *http.Client, previous *
 		status := nodes[i]
 		if status.GetNodeId() != node.ID || !d.matchesLayout(status.GetTopologyRevision()) {
 			continue
+		}
+		if status.GetDemoIsolationAvailable() {
+			view.isolation[node.ID] = status.GetDemoIsolated()
 		}
 		rows := make(map[string]replicaView)
 		for _, status := range status.GetReplicas() {
@@ -364,7 +368,11 @@ func (d *finalDemo) collect(ctx context.Context, client *http.Client, previous *
 
 func (s *demoView) computeQuorumAndCatchUp(d *finalDemo, previous *demoView, nodes []node, drained bool) {
 	stopped := make(map[string]bool)
+	isolated := make(map[string]bool)
 	for i := range nodes {
+		if nodes[i].Isolated {
+			isolated[nodes[i].Name] = true
+		}
 		if !nodes[i].Running {
 			stopped[nodes[i].Name] = true
 			delete(s.Replicas, nodes[i].Name)
@@ -377,13 +385,17 @@ func (s *demoView) computeQuorumAndCatchUp(d *finalDemo, previous *demoView, nod
 		for _, member := range shard.Replicas {
 			r := s.Replicas[member.NodeID][shard.ID]
 			boundary = max(boundary, r.Applied, r.Commit, r.Recovery)
-			highestTerm = max(highestTerm, r.Term)
+			// A blocked node can campaign into a higher term without reaching
+			// the connected voters. Use reports from the connected component.
+			if !isolated[member.NodeID] {
+				highestTerm = max(highestTerm, r.Term)
+			}
 			all = all && (r.NodeID != "" || stopped[member.NodeID])
 		}
 		quorum := false
 		for _, member := range shard.Replicas {
 			r := s.Replicas[member.NodeID][shard.ID]
-			if r.Term == highestTerm && r.LeaderID == member.NodeID && r.HasQuorum {
+			if !isolated[member.NodeID] && r.Term == highestTerm && r.LeaderID == member.NodeID && r.HasQuorum {
 				quorum = true
 			}
 			if settled {

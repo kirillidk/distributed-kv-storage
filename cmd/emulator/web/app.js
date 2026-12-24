@@ -24,7 +24,7 @@ const series = [
   ["failed","#ffa397"],["timeouts","#e0aaff"],["skipped","#f6cc7a"]
 ];
 let state, selected = 0, selectedShard = 0, online = false, pending = false;
-let adjusting = false, routeTimer, watchedKey = "", readingPending = false;
+let adjusting = false, routeTimer, watchedKey = "";
 let expectedKey = "", expectedValue = "", lastEvents = "", lastProof = "";
 let readVersion = 0, refreshVersion = 0;
 
@@ -32,6 +32,24 @@ function group() { return state.shards[selectedShard]; }
 
 function powerLabel(node,single) {
   return (node.running ? "Остановить " : "Запустить ") + (single ? "реплику" : "узел");
+}
+
+function isolationAvailable(index) {
+  return !state.direct_peers || state.nodes[index].isolation_available;
+}
+
+function canToggleIsolation(index) {
+  return isolationAvailable(index) && (!state.attached || state.nodes[index].running);
+}
+
+function isolationLabel(index) {
+  const node = state.nodes[index];
+  if (!isolationAvailable(index)) return "Изоляция недоступна";
+  if (node.isolated) return "Вернуть в сеть";
+  const single = state.shards.filter(s => s.replicas.some(r => r.node === index)).length === 1;
+  if (!single) return "Изолировать узел";
+  return state.shards.some(s => s.replicas.some(r => r.node === index && r.leader)) ?
+    "Изолировать лидера" : "Изолировать реплику";
 }
 
 function readyCount(shard) {
@@ -198,8 +216,8 @@ function initTopology() {
   if (shardButtons.length) return;
   const count = state.nodes.length;
   if (state.attached) {
-    $("keys-title").textContent = "Запись и чтение через proxy";
-    if (!watchedKey) $("result").textContent = "Прочитайте ключ через proxy.";
+    const load = document.querySelector(".load"), replication = $("replication-panel");
+    if (load.parentElement !== replication.parentElement) load.before(replication);
   }
   large = state.shards.length > 8 || count > 6;
   $("navigator").hidden = false;
@@ -268,7 +286,9 @@ function drawGraph({panel,canvas,buttons,shardIndex}) {
     el.classList.toggle("isolated",n.isolated);
     el.classList.toggle("leader",Boolean(n.running && r?.leader));
     el.classList.toggle("absent",!r);
-    const status = !n.running ? "Выключена" : !r ? "Без реплики" : n.isolated ? r.leader ? "Лидер · изоляция" : "Изолирована" : r.leader ? "Лидер" : r.ready ? "Реплика" : "Запуск…";
+    const formerLeader = n.isolated && state.attached && finalDashboard.get(shard.id,i)?.leader_id === n.name;
+    const status = !n.running ? "Выключена" : !r ? "Без реплики" : formerLeader ? "Прежний лидер" :
+      n.isolated ? r.leader ? "Лидер · изоляция" : "Изолирована" : r.leader ? "Лидер" : r.ready ? "Реплика" : "Запуск…";
     el.querySelector("small").textContent = status;
     el.title = n.name+" · "+shard.id+" · "+status;
     el.setAttribute("aria-label",el.title);
@@ -358,12 +378,12 @@ function displayProof() {
 
 function display() {
   $("restore").hidden = $("proof").hidden = !!state?.attached;
+  $("read-proxy").hidden = !state?.attached;
   const locked = !online || pending || state?.busy;
-  for (const id of ["load","power","network","write","read","rate","rate-number","key-count","value-bytes","sample-key","restore","proof","key","value"]) $(id).disabled = locked;
+  for (const id of ["load","power","network","write","read","read-proxy","rate","rate-number","key-count","value-bytes","sample-key","restore","proof","key","value"]) $(id).disabled = locked;
   $("live").textContent = online ? state?.busy ? "Проверка данных…" : "Стенд онлайн" : "Нет соединения";
   $("live").classList.toggle("online",online);
   if (!state) return;
-  $("network").disabled = locked || state.direct_peers;
   if (location.hash === "#replicas") {
     replicaTable.render(locked);
     return;
@@ -410,13 +430,16 @@ function display() {
   const quorum = hasQuorum(shard);
   $("quorum").textContent = quorumLabel(shard,quorum);
   $("quorum").className = "pill "+(quorum ? "good" : quorum === false ? "bad" : "");
-  $("connections").textContent = state.direct_peers ? "Изоляция недоступна: узлы соединены напрямую" : "Остановка и изоляция действуют на весь узел";
   const n = nodes[selected], r = shard.replicas.find(r => r.node === selected);
+  $("connections").textContent = isolationAvailable(selected) ?
+    state.attached ? "Изоляция блокирует Raft на всех шардах узла" : "Остановка и изоляция действуют на весь узел" :
+    "Изоляция недоступна";
   $("selected").textContent = n.name;
   $("node-info").textContent = !n.running ? "Процесс остановлен" : !r ? "Без реплики "+shard.id : r.ready ? "Применено "+r.offset.toLocaleString("ru-RU")+" Б" : "Ожидание готовности";
   $("power").textContent = powerLabel(n,state.shards.filter(s => s.replicas.some(r => r.node === selected)).length === 1);
   $("power").className = n.running ? "danger" : "primary";
-  $("network").textContent = state.direct_peers ? "Изоляция недоступна" : n.isolated ? "Вернуть в сеть" : "Изолировать узел";
+  $("network").textContent = isolationLabel(selected);
+  $("network").disabled = locked || !canToggleIsolation(selected);
   const latest = shard.history?.at(-1);
   for (const [id,key] of [["requested","requested"],["sent","sent"],["throughput","ok"],["failures","failed"],["timeouts","timeouts"],["skipped","skipped"]]) $(id).textContent = loadSample(latest,key);
   $("latency").textContent = latest?.ok ? latest.p95.toLocaleString("ru-RU",{maximumFractionDigits:1})+" мс" : "—";
@@ -478,7 +501,7 @@ async function refresh() {
 async function action(body) {
   const response = await fetch("/api/action",{
     method:"POST",headers:{"Content-Type":"application/json"},
-    body:JSON.stringify(body),signal:AbortSignal.timeout(state.attached && ["kill","start"].includes(body.action) ? 16000 : 5000)
+    body:JSON.stringify(body),signal:AbortSignal.timeout(state.attached && ["kill","start","isolate","reconnect"].includes(body.action) ? 16000 : 5000)
   });
   if (!response.ok) throw Error((await response.text()).trim());
   return response.json();
@@ -497,14 +520,29 @@ async function perform(fn) {
 }
 
 function renderReadings(rows,key) {
+  const expected = key === expectedKey;
+  // After a reload there is no remembered write. The first replica can be
+  // the isolated one, so compare the values themselves, independent of order.
+  const counts = new Map();
+  for (const row of rows) {
+    if (row.code === "OK") counts.set(row.value,(counts.get(row.value) || 0)+1);
+  }
+  // Immediately after an acknowledged write most copies may still be applying it.
+  const matching = expected ? counts.get(expectedValue) || 0 : Math.max(0,...counts.values());
+  const common = [...counts.keys()].filter(value => counts.get(value) === matching);
+  const value = expected ? expectedValue : common.length === 1 ? common[0] : undefined;
+  $("replication-result").textContent = matching === rows.length && rows.length ?
+    `Значения из движков · синхронизировано ${matching}/${rows.length}` :
+    `Значения из движков · совпало ${matching}/${rows.length}`;
   $("readings").replaceChildren(...rows.map(row => {
     const div = document.createElement("div"), name = document.createElement("span");
     const data = document.createElement("code"), note = document.createElement("small");
-    div.className = "reading"; name.textContent = row.node;
+    div.className = "reading";
+    name.textContent = row.column ? row.column.toUpperCase()+" · "+row.node : row.node;
     data.textContent = row.code === "OK" ? JSON.stringify(row.value) : row.code === "NotFound" ? "Ключ отсутствует" : row.code;
     if (row.code !== "OK") data.className = "unavailable";
-    if (row.code === "OK" && key === expectedKey) {
-      const matches = row.value === expectedValue;
+    if (row.code === "OK" && value !== undefined) {
+      const matches = row.value === value;
       note.textContent = matches ? "Совпадает" : "Другое значение";
       if (!matches) data.className = "different";
     }
@@ -513,15 +551,12 @@ function renderReadings(rows,key) {
 }
 
 async function readKey(key,followKey) {
-  if (readingPending) return;
-  readingPending = true;
-  const version = readVersion;
-  try {
-    const response = await action({action:"read",key});
-    if (version !== readVersion || key !== $("key").value) return;
-    if (followKey) selectShard(state.shards.findIndex(s => s.id === response.shard));
-    renderReadings(response.readings,key);
-  } finally { readingPending = false; }
+  // A manual comparison or a new write supersedes an in-flight poll.
+  const version = ++readVersion;
+  const response = await action({action:"read",key});
+  if (version !== readVersion || key !== $("key").value) return;
+  if (followKey) selectShard(state.shards.findIndex(s => s.id === response.shard));
+  renderReadings(response.readings,key);
 }
 
 async function inspect(write) {
@@ -534,12 +569,12 @@ async function inspect(write) {
       try {
         await action({action:"write",key,value});
         expectedKey = key; expectedValue = value;
-        $("result").textContent = state.attached ? "Запись подтверждена." : "Запись подтверждена. Сравнение реплик обновляется.";
+        $("result").textContent = state.attached ? "Запись через proxy подтверждена." : "Запись подтверждена.";
       } catch (error) {
         $("result").textContent = state.attached ? "Подтверждение не получено. Проверьте значение ключа." : "Подтверждение не получено. Проверьте значения реплик.";
         throw error;
       }
-    } else $("result").textContent = (state.attached ? "Чтение через proxy" : "Значения реплик")+" · "+clock.format(new Date())+" UTC";
+    }
     await readKey(key,true);
   });
 }
@@ -578,12 +613,20 @@ $("load").onclick = () => {
 $("key").oninput = () => {
   clearTimeout(routeTimer); readVersion++; watchedKey = "";
   $("key-route").textContent = "Определение шарда…"; $("readings").replaceChildren();
-  $("result").textContent = state?.attached ? "Прочитайте ключ через proxy." : "Прочитайте ключ, чтобы сравнить реплики.";
+  $("result").textContent = "";
+  $("replication-result").textContent = "Значения из движков реплик";
   routeTimer = setTimeout(resolveKey,150);
 };
 $("sample-key").onclick = () => { $("key").value = group().key; $("key").oninput(); };
 $("kv").onsubmit = event => { event.preventDefault(); inspect(true); };
 $("read").onclick = () => inspect(false);
+$("read-proxy").onclick = () => {
+  if (!$("key").reportValidity()) return;
+  perform(async () => {
+    const row = await action({action:"read-proxy",key:$("key").value});
+    $("result").textContent = "Чтение через proxy · "+(row.code === "OK" ? JSON.stringify(row.value) : row.code);
+  });
+};
 new ResizeObserver(() => { if (state) { drawMap(); drawChart(); } }).observe($("map"));
 
 async function poll() {

@@ -180,16 +180,13 @@ func (c *cluster) writeRequest(ctx context.Context, key, value string, onSend fu
 }
 
 type reading struct {
-	Node  string `json:"node"`
-	Value string `json:"value"`
-	Code  string `json:"code"`
+	Node   string `json:"node"`
+	Column string `json:"column,omitempty"`
+	Value  string `json:"value"`
+	Code   string `json:"code"`
 }
 
 func (c *cluster) read(ctx context.Context, key string) []reading {
-	if c.power != nil {
-		resp, err := c.writeClient.Get(ctx, &kvv1.GetRequest{Key: []byte(key)})
-		return []reading{{"proxy", string(resp.GetValue()), status.Code(err).String()}}
-	}
 	group := c.shardForKey(key)
 	c.mu.Lock()
 	replicas := group.Replicas
@@ -200,11 +197,38 @@ func (c *cluster) read(ctx context.Context, key string) []reading {
 	for i, r := range replicas {
 		requests.Go(func() {
 			resp, err := kvv1.NewKVServiceClient(r.engine).Get(ctx, &kvv1.GetRequest{Key: []byte(key)})
-			rows[i] = reading{nodes[r.Node].Name, string(resp.GetValue()), status.Code(err).String()}
+			rows[i] = reading{Node: nodes[r.Node].Name, Column: r.Column, Value: string(resp.GetValue()), Code: status.Code(err).String()}
 		})
 	}
 	requests.Wait()
 	return rows
+}
+
+func (c *cluster) compare(ctx context.Context, key string) ([]reading, error) {
+	if c.readAttached == nil {
+		return c.read(ctx, key), nil
+	}
+	c.mu.Lock()
+	replicas := c.shardForKey(key).Replicas
+	rows := make([]reading, len(replicas))
+	for i, r := range replicas {
+		rows[i] = reading{Node: c.nodes[r.Node].Name, Column: r.Column, Code: codes.Unavailable.String()}
+	}
+	c.mu.Unlock()
+	results, err := c.readAttached(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	byNode := make(map[string]reading, len(results))
+	for _, row := range results {
+		byNode[row.Node] = row
+	}
+	for i, row := range rows {
+		if result, ok := byNode[row.Node]; ok {
+			rows[i].Value, rows[i].Code = result.Value, result.Code
+		}
+	}
+	return rows, nil
 }
 
 func (c *cluster) setRate(rate int) {

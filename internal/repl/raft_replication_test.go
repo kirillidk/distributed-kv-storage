@@ -51,6 +51,30 @@ func acceptAppend(_ context.Context, in *raftv1.AppendEntriesRequest) (*raftv1.A
 	return &raftv1.AppendEntriesResponse{Term: in.Term, Success: true}, nil
 }
 
+func TestLeaderHealthTracksQuorumDuringIsolation(t *testing.T) {
+	r := testRaft(t)
+	var changes []bool
+	r.onLeaderReady = func(ready bool) { changes = append(changes, ready) }
+	leadInTerm(t, r, 1)
+	r.peers["n2"] = raftClientStub{append: acceptAppend}
+	replicateRound(r)
+
+	// Expire the last acknowledgement without waiting for an election timer.
+	r.peers["n2"] = raftClientStub{}
+	r.recentAcks["n2"] = raftAck{at: time.Now().Add(-r.timing.electionMin)}
+	replicateRound(r)
+	if state := r.status(); state.Role != leader || state.HasQuorum {
+		t.Fatalf("isolated leader should still be in the old term without quorum: %+v", state)
+	}
+
+	r.peers["n2"] = raftClientStub{append: acceptAppend}
+	replicateRound(r)
+	_, err := r.AppendEntries(t.Context(), &raftv1.AppendEntriesRequest{Term: 2, LeaderId: "n2"})
+	if err != nil || r.status().Role != follower || !slices.Equal(changes, []bool{true, false, true, false}) {
+		t.Fatalf("leadership after reconnect: %+v, health changes %v, err %v", r.status(), changes, err)
+	}
+}
+
 func TestAppendEntriesReplacesOnlyConflictingUncommittedSuffix(t *testing.T) {
 	r := testRaft(t, 1, 2, 4, 4)
 	ctx := context.Background()

@@ -5,6 +5,7 @@ package main
 import (
 	"testing"
 
+	"github.com/kirillidk/distributed-kv-storage/internal/manifest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -54,6 +55,30 @@ func TestRolloutHistorySeparatesCrashRestart(t *testing.T) {
 func TestBrowseErrorDoesNotExposeDetails(t *testing.T) {
 	require.Equal(t, "Ошибка авторизации или доступа", browseError("rpc error: code = Unauthenticated desc = token /tmp/private"))
 	require.NotContains(t, browseError("some secret path /tmp/private"), "/tmp/private")
+}
+
+func TestDashboardQuorumIgnoresTermFromIsolatedNode(t *testing.T) {
+	d := &finalDemo{base: &manifest.Manifest{Shards: []manifest.Shard{{
+		ID: "shard-0", Replicas: []manifest.Replica{{NodeID: "a"}, {NodeID: "b"}, {NodeID: "c"}, {NodeID: "d"}},
+	}}}}
+	view := &demoView{Replicas: map[string]map[string]replicaView{
+		"a": {"shard-0": {NodeID: "a", Term: 3, LeaderID: "a", HasQuorum: true}},
+		"b": {"shard-0": {NodeID: "b", Term: 3, LeaderID: "a"}},
+		"c": {"shard-0": {NodeID: "c", Term: 3, LeaderID: "a"}},
+		"d": {"shard-0": {NodeID: "d", Term: 9}},
+	}}
+	nodes := []node{
+		{nodeState: nodeState{Name: "a", Running: true}},
+		{nodeState: nodeState{Name: "b", Running: true}},
+		{nodeState: nodeState{Name: "c", Running: true}},
+		{nodeState: nodeState{Name: "d", Running: true, Isolated: true}},
+	}
+	view.computeQuorumAndCatchUp(d, nil, nodes, false)
+	require.NotNil(t, view.Quorum["shard-0"])
+	require.True(t, *view.Quorum["shard-0"])
+	nodes[3].Isolated = false
+	view.computeQuorumAndCatchUp(d, nil, nodes, false)
+	require.False(t, *view.Quorum["shard-0"])
 }
 
 func TestAttachedOverviewUsesShardStatus(t *testing.T) {

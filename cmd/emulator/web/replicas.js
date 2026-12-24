@@ -112,17 +112,18 @@ const replicaTable = (() => {
           const rolloutActive = state.dashboard?.operation?.phase === "RUNNING";
           const updated = rolloutActive && finalDashboard.change("changes",s.id,node);
           const restarted = rolloutActive && finalDashboard.change("restarts",s.id,node);
-          const label = finalDashboard.role(reported);
+          const isolated = state.nodes[node].isolated;
+          const label = finalDashboard.role(reported,isolated);
           const join = r.column === state.dashboard?.joining_column ? state.dashboard?.operation?.joins?.[s.id] : null;
           const phase = {UNSPECIFIED:"Подготовка",LEARNER:"Подключение",CATCHING_UP:"Догоняет WAL",
             JOINT:"Совместный состав",FINAL:"Фиксация состава",FAILED:"Ошибка"}[join];
-          const status = state.nodes[node].running ? phase || finalDashboard.readiness(reported) : "Остановлена";
+          const status = state.nodes[node].running ? isolated ? "Изолирована" : phase || finalDashboard.readiness(reported) : "Остановлена";
           const buildName = reported?.build || "—";
           const title = reported && state.nodes[node].running ? label + " · " + buildName : state.nodes[node].name;
           if (button.firstChild.textContent !== title) button.firstChild.textContent = title;
           button.title = state.nodes[node].name;
-          paint(button,!state.nodes[node].running ? "off" : !reported?.ready ? "waiting" :
-            reported.leader_id === reported.node_id ? "leader" : "ready",
+          paint(button,!state.nodes[node].running ? "off" : isolated ? "isolated" : !reported?.ready ? "waiting" :
+            finalDashboard.isLeader(reported) ? "leader" : "ready",
             status + (updated ? " · Обновлена" : "") + (restarted ? " · Перезапуск" : ""));
           td.classList.toggle("updated",!!updated);
         } else {
@@ -140,8 +141,7 @@ const replicaTable = (() => {
   function openDetail(index,node) {
     current = index;
     const s = state.shards[current];
-    instance = node ?? (s.replicas.find(r => state.final_demo ?
-      finalDashboard.get(s.id,r.node)?.leader_id === state.nodes[r.node].name : r.leader) || s.replicas[0]).node;
+    instance = node ?? (s.replicas.find(r => r.leader && !state.nodes[r.node].isolated) || s.replicas[0]).node;
     el("detail-error").hidden = true;
     el("siblings").replaceChildren();
     for (const r of s.replicas) {
@@ -166,9 +166,11 @@ const replicaTable = (() => {
       const button = el("siblings").children[i];
       if (!state.nodes[other.node].running) {
         paint(button,"off","Остановлена");
+      } else if (state.nodes[other.node].isolated) {
+        paint(button,"isolated","Изолирована");
       } else if (state.final_demo) {
         const reported = finalDashboard.get(s.id,other.node);
-        paint(button,!reported?.ready ? "waiting" : reported.leader_id === reported.node_id ? "leader" : "ready",
+        paint(button,!reported?.ready ? "waiting" : finalDashboard.isLeader(reported) ? "leader" : "ready",
           finalDashboard.role(reported) + " · " + (reported?.build || "—"));
       } else {
         paint(button,...replicaStatus(other));
@@ -179,7 +181,7 @@ const replicaTable = (() => {
       ["Инстанс",n.name],["Колонка",r.column],
       ...(state.final_demo ? finalDashboard.details(s.id,instance) : []),
       ["Процесс",n.running ? "Запущен" : "Остановлен"],
-      ["Сеть",state.direct_peers ? "Прямые соединения · изоляция недоступна" : n.isolated ? "Изоляция" : "Подключена"]
+      ["Сеть",n.isolated ? "Изоляция" : !isolationAvailable(instance) ? "Изоляция недоступна" : "Подключена"]
     ];
     if (!state.final_demo) fields.push(
       ["Реплика",!n.running ? "Недоступна" : !r.ready ? "Не готова" : r.leader ? "Лидер" : "Готова"],
@@ -189,10 +191,10 @@ const replicaTable = (() => {
     el("affected").hidden = affected.length === 1;
     el("affected").textContent = "Действия с инстансом затронут все его шарды ("+affected.length+"): "+affected.join(", ");
     el("detail-info").replaceChildren(...fields.flatMap(([label,value]) => [element("dt",label),element("dd",value)]));
-    el("detail-network").textContent = n.isolated ? "Вернуть в сеть" : "Изолировать узел";
+    el("detail-network").textContent = isolationLabel(instance);
     el("detail-power").textContent = powerLabel(n,affected.length === 1);
     el("detail-power").className = n.running ? "danger" : "primary";
-    el("detail-network").disabled = locked || state.direct_peers;
+    el("detail-network").disabled = locked || !canToggleIsolation(instance);
     el("detail-power").disabled = locked;
   }
 
